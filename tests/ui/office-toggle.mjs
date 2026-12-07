@@ -79,8 +79,13 @@ const foldRun = (page, sel, ids) => page.evaluate(async (sel, ids) => {
   const frame = () => new Promise((r) => requestAnimationFrame(r));
   const h0 = hs();
   const el = document.querySelector(sel); if (el.matches('button')) el.focus(); el.click(); // as a real click: a button takes focus
-  const anims = document.getAnimations().filter((a) => a.id === 'glide').length;
-  const seen = []; const t0 = performance.now();
+  const gl = document.getAnimations().filter((a) => a.id === 'glide'), anims = gl.length;
+  // Part-way, whatever the frame rate: each glide set to its middle, the heights read, then put back as it was (a busy
+  // machine can draw only a frame or two of the motion, none of them part-way, as in a full local run).
+  const was = gl.map((a) => a.currentTime);
+  gl.forEach((a) => { a.currentTime = a.effect.getComputedTiming().activeDuration / 2; });
+  const mid = hs(); gl.forEach((a, i) => { a.currentTime = was[i]; });
+  const seen = [mid]; const t0 = performance.now();
   while (document.getAnimations().some((a) => a.id === 'glide') && performance.now() - t0 < 3000) { seen.push(hs()); await frame(); }
   const end = hs(); await frame(); await frame();
   const later = hs();
