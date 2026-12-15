@@ -341,6 +341,15 @@ const chunk = fs.readdirSync(path.join(ROOT, 'public', 'office')).find((f) => /^
 const cz = await raw(`/office/${chunk}`, { 'Accept-Encoding': 'gzip', 'User-Agent': 'Mozilla/5.0' });
 const cp = await raw(`/office/${chunk}`);
 check('the 3D office\'s hashed chunks are cached for a year, gzipped or not', cz.status === 200 && cz.headers['content-encoding'] === 'gzip' && /immutable/.test(cz.headers['cache-control']) && /immutable/.test(cp.headers['cache-control'] || ''), `${chunk} ${cz.headers['cache-control']} ${cp.headers['cache-control']}`);
+{
+  // On a file system that ignores case every spelling of a name is the same file: gzipping (and keeping) it for each
+  // spelling let anyone, with no token, keep the server busy and its memory growing. Only the name as the folder
+  // spells it is gzipped; another spelling is the plain file (on Windows/macOS) or a 404.
+  const flip = chunk.replace(/[a-z]/i, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  const v = await raw(`/office/${flip}`, { 'Accept-Encoding': 'gzip', 'User-Agent': 'Mozilla/5.0' });
+  const sameFile = fs.existsSync(path.join(ROOT, 'public', 'office', flip));
+  check('another spelling of a file\'s name is never gzipped (each would be compressed and kept again)', !v.headers['content-encoding'] && (sameFile ? v.status === 200 && v.body.length === cp.body.length : v.status === 404), `${flip} ${v.status} ${v.headers['content-encoding']} ${v.body.length} sameFile=${sameFile}`);
+}
 check('office/embed.js (no hash in its name) is revalidated', /max-age=0/.test((await raw('/office/embed.js', { 'Accept-Encoding': 'gzip', 'User-Agent': 'Mozilla/5.0' })).headers['cache-control']));
 const slashless = await raw('/b/main', { 'Accept-Encoding': 'gzip', 'User-Agent': 'Mozilla/5.0' });
 check('/b/<board> without its slash still redirects to /b/<board>/', slashless.status >= 300 && slashless.status < 400 && /\/b\/main\/$/.test(slashless.headers.location || ''), `${slashless.status} ${slashless.headers.location}`);
@@ -374,6 +383,16 @@ check('/b/<board> without its slash still redirects to /b/<board>/', slashless.s
   const probes = ['/.hidden.json', '/%2ehidden.json', '/.git/config.txt', '/%2egit%2fconfig.txt', '/../outside.json', '/%2e%2e/outside.json', '/..%2foutside.json', '/..%5coutside.json', '/%5c..%5coutside.json'];
   const got2 = [];
   for (const p of probes) { const x = await rawPath(sb, p); if (x.status === 200 || x.body.includes('secret')) got2.push(`${p} ${x.status}`); }
+  // A file added later (a rebuilt office chunk) is gzipped once the folder has been read again (at most every 2 s).
+  const zget = (p) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: srv.address().port, path: p, headers: { 'Accept-Encoding': 'gzip', 'User-Agent': 'Mozilla/5.0' } }, (res) => {
+    const parts = []; res.on('data', (d) => parts.push(d));
+    res.on('end', () => { const enc = res.headers['content-encoding'] || ''; const body = Buffer.concat(parts); resolve({ status: res.statusCode, enc, body: (enc === 'gzip' ? zlib.gunzipSync(body) : body).toString() }); });
+  }).on('error', reject));
+  fs.writeFileSync(path.join(root, 'late.js'), 'let late = 1;\n'.repeat(50));
+  const lateNow = await zget('/late.js');
+  await new Promise((r) => setTimeout(r, 2100));
+  const late = await zget('/late.js');
+  check('a file added after the start is served at once and gzipped once the folder is read again', lateNow.status === 200 && late.status === 200 && late.enc === 'gzip' && late.body.startsWith('let late'), `${lateNow.status}/${lateNow.enc} ${late.status}/${late.enc}`);
   srv.close();
   check('the static handler serves its files but no hidden file, hidden folder or file outside its root', ok.status === 200 && ok.body === 'hello' && !got2.length, `${ok.status} ${got2.join(', ')}`);
 }
