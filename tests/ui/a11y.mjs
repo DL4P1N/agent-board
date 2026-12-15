@@ -197,6 +197,19 @@ try {
   await rest(board, 'dana', `/questions/${lq.id ?? lq.question_id}/answer`, 'POST', { answer: 'The usual one' });
   await until(page, () => !state.questions.some((q) => !q.answer && /Which font/.test(q.question)));
 
+  // "Correct it" after an answer: its button names F8 (the key to the newest toast), and the toast stays past its 8 s
+  // while focus is still in the questions (moved on to the next one), then goes soon after focus leaves them.
+  await page.evaluate(() => document.getElementById('toasts').replaceChildren());
+  const qa = await page.evaluate(() => { const t = document.querySelector('#q-panel textarea'); return t && t.id; });
+  await page.focus('#' + qa); await page.keyboard.type('Blue, please'); await page.keyboard.press('Enter');
+  await until(page, () => !!document.querySelector('#toasts .toast:not(.out) button[aria-keyshortcuts="F8"]'));
+  const ct = await page.evaluate(() => { const b = document.querySelector('#toasts .toast:not(.out) button[aria-keyshortcuts="F8"]'); return b && { text: b.textContent, kb: b.querySelector('.kb')?.textContent, inQ: !!document.activeElement?.closest('#q-panel') }; });
+  await sleep(9500);
+  const stays = await page.evaluate(() => ({ toast: !!document.querySelector('#toasts .toast:not(.out) button[aria-keyshortcuts="F8"]'), inQ: !!document.activeElement?.closest('#q-panel') }));
+  await page.evaluate(() => document.activeElement?.blur());
+  const goes = await until(page, () => !document.querySelector('#toasts .toast:not(.out) button[aria-keyshortcuts="F8"]'), undefined, 3000);
+  check('"Correct it" names F8 and stays past its 8 s while focus is in the questions, then goes once focus leaves', !!ct && ct.text === 'Correct it (F8)' && ct.kb === ' (F8)' && ct.inQ && stays.toast && stays.inQ && goes, JSON.stringify({ qa, ct, stays, goes }));
+
   // ---- Accessibility lows of the 2026-11-24 real-use review ----
   // A long title opens showing its start.
   const longT = await rest(board, 'dana', '/tasks', 'POST', { title: 'A very long task title that keeps going on and on about the voting widget and its leaderboard and the rate limit and the colours, until it ends HERE' });

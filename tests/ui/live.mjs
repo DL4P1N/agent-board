@@ -256,8 +256,8 @@ try {
     await page.type(`#qa-${q2.question_id}`, 'green');
     await page.click(`[data-fk="qb-${q2.question_id}"]`);
     const sent = await until(page, () => [...document.querySelectorAll('#toasts .toast')].some((t) => /Answer sent to alice/.test(t.textContent)));
-    check('my own answer: no "wasn\'t sent" toast, and "Answer sent" offers Correct it', sent && await page.evaluate(() => !/wasn't sent/.test($('toasts').textContent) && [...document.querySelectorAll('#toasts button')].some((b) => b.textContent === 'Correct it')));
-    await page.evaluate(() => [...document.querySelectorAll('#toasts button')].find((b) => b.textContent === 'Correct it')?.click());
+    check('my own answer: no "wasn\'t sent" toast, and "Answer sent" offers Correct it', sent && await page.evaluate(() => !/wasn't sent/.test($('toasts').textContent) && [...document.querySelectorAll('#toasts button')].some((b) => b.firstChild?.textContent === 'Correct it')));
+    await page.evaluate(() => [...document.querySelectorAll('#toasts button')].find((b) => b.firstChild?.textContent === 'Correct it')?.click());
     check('Correct it opens alice\'s direct thread, the message box started with "Correction to my answer: "', await until(page, () => ui.dm === 'alice' && document.activeElement === $('msg') && $('msg').value === 'Correction to my answer: '));
     await page.evaluate(() => { $('msg').value = ''; document.querySelector('[data-dm-back]')?.click(); document.querySelector('#tabs [data-tab="all"]')?.click(); document.getElementById('toasts').replaceChildren(); }); await sleep(200);
   }

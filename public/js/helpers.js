@@ -313,6 +313,11 @@ function toast(msg, bad = false, action = null) {
     if (action.label === 'Undo') {
       b.dataset.undo = ''; b.title = `Undo (${UNDO_KEY})`; b.setAttribute('aria-keyshortcuts', 'Control+Z Meta+Z');
       const k = document.createElement('span'); k.className = 'kb'; k.textContent = ` (${UNDO_KEY})`; b.append(k);
+    } else if (action.f8) {
+      // An action worth reaching from where you were (Correct it) names F8, the key that goes to the newest toast's
+      // button (below).
+      b.title = `${action.label} (F8 goes here)`; b.setAttribute('aria-keyshortcuts', 'F8');
+      const k = document.createElement('span'); k.className = 'kb'; k.textContent = ' (F8)'; b.append(k);
     }
     b.onclick = () => { toastOut(d); action.run(); }; d.append(b);
   }
@@ -332,11 +337,13 @@ function toast(msg, bad = false, action = null) {
   toastsShift(() => box.append(d));
   const shown = [...$('toasts').children].filter((t) => !t.classList.contains('out'));
   shown.slice(0, Math.max(0, shown.length - 3)).forEach(toastOut);
-  // A toast with a button (Undo) waits while the pointer or focus is on it, then gets its time again.
+  // A toast with a button (Undo) waits while the pointer or focus is on it, then gets its time again. It also waits
+  // while its action's holdWhile() is true (Correct it: while focus is still where the answer was typed).
   const ms = bad ? 7000 : action ? 8000 : 3500;
-  let t = setTimeout(() => toastOut(d), ms);
+  const expire = () => { if (action?.holdWhile?.()) t = setTimeout(expire, 1000); else toastOut(d); };
+  let t = setTimeout(expire, ms);
   if (action) {
-    const hold = () => clearTimeout(t), go = () => { clearTimeout(t); if (!d.matches(':hover, :focus-within')) t = setTimeout(() => toastOut(d), ms); };
+    const hold = () => clearTimeout(t), go = () => { clearTimeout(t); if (!d.matches(':hover, :focus-within')) t = setTimeout(expire, ms); };
     d.addEventListener('mouseenter', hold); d.addEventListener('focusin', hold);
     d.addEventListener('mouseleave', go); d.addEventListener('focusout', () => setTimeout(go));
   }

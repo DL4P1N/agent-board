@@ -87,7 +87,9 @@ async function sendAnswer(qid, asker, answer) {
   await api(`/questions/${qid}/answer`, { method: 'POST', body: JSON.stringify({ answer }) });
   (ui.qSent ||= new Set()).add(qid);
   // An answer can't be changed once sent (the agent may already be acting on it): a correction goes to its direct thread.
-  toast(`Answer sent to ${asker}`, false, { label: 'Correct it', run: () => correctAnswer(asker) }); scheduleReload();
+  // "Correct it" stays while focus is still in the questions or the task dialog, where the answer was typed: from there
+  // it is F8 away (named on the button), not a race against its 8 seconds.
+  toast(`Answer sent to ${asker}`, false, { label: 'Correct it', run: () => correctAnswer(asker), f8: true, holdWhile: () => !!document.activeElement?.closest?.('#q-panel, #task-dlg') }); scheduleReload();
   const q = state.questions.find((x) => x.id === qid); if (q) q.answer = answer;
   render();
 }
