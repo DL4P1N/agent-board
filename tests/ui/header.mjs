@@ -170,9 +170,10 @@ try {
   const busy = await page.evaluate(() => ({ btn: $('td-save').textContent, saving: $('conn').hasAttribute('data-saving'), after: getComputedStyle($('conn'), '::after').content }));
   check('ER-3 the button says Creating… while it waits', busy.btn === 'Creating…', busy.btn);
   check('ER-3 the header says Saving… after a moment', busy.saving && /Saving/.test(busy.after), JSON.stringify(busy));
-  await page.waitForFunction(() => !$('task-dlg').open, { timeout: 5000 }).catch(() => {});
-  await sleep(200);
-  check('ER-3 done: label and header back to normal', await page.evaluate(() => $('td-save').textContent === 'Create task' && !$('conn').hasAttribute('data-saving')));
+  // Done: the dialog closes, the board loads the new task, then the button gets its label back (a load on a busy
+  // machine can take longer than a fixed pause).
+  check('ER-3 done: label and header back to normal', await page.waitForFunction(() => !$('task-dlg').open && $('td-save').textContent === 'Create task' && !$('conn').hasAttribute('data-saving'), { timeout: 5000 }).then(() => true, () => false),
+    await page.evaluate(() => JSON.stringify({ open: $('task-dlg').open, btn: $('td-save').textContent, saving: $('conn').hasAttribute('data-saving') })));
   await page.setRequestInterception(false); page.removeAllListeners('request');
 
   // ---- WB-1 / ER-1: losing the server shows under the header even when scrolled ----
