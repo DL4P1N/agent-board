@@ -14,7 +14,11 @@ process.once('exit', () => killTree(child));
 const folder = () => out.match(/Data folder:\s+(.+)/)?.[1]?.trim();
 
 try {
-  for (let i = 0; i < 300 && !/Data folder:/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
+  // Waits for the banner itself, or for the demo to exit without it: a fixed 30 s wasn't enough on a loaded machine
+  // (the banner came later, and its data folder was left behind). 5 minutes at most, run on its own too.
+  let gone = false;
+  exited.then(() => { gone = true; });
+  for (const t0 = Date.now(); !/Board \(as "you"\):.*\n[\s\S]*Data folder:.*\n/.test(out) && !gone && Date.now() - t0 < 5 * 60e3;) await new Promise((r) => setTimeout(r, 100));
   const url = out.match(/Board \(as "you"\):\s+(\S+)/)?.[1];
   const dir = folder();
   assert.ok(url && dir, `demo did not print its links:\n${out}`);
