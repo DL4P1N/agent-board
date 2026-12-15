@@ -12,8 +12,9 @@ const FORMS = [
   new RegExp(String.raw`^(?:https?|ssh|git)://(?:${USER})?[A-Za-z0-9][A-Za-z0-9.-]*(?::\d{1,5})?(?:/|$)`, 'i'), // https://github.com/team/project, ssh://git@host:22/x
   /^[A-Za-z0-9_][\w.~+-]{0,63}@[A-Za-z0-9][\w.-]*:[^-]/, // git@github.com:team/project.git
   // A local folder (a rehearsal), with no host: file://host/share is a network (UNC) path on Windows, and git would
-  // connect to that host and send it the login's NTLM hash.
-  /^file:\/\/\//i,
+  // connect to that host and send it the login's NTLM hash. So is file:////host/share (git opens //host/share): the
+  // path after file:/// must not start with another slash or a backslash.
+  /^file:\/\/\/[^/\\]/i,
   /^[\w.][\w.-]*\/[\w.-]+$/, // team/project
 ];
 

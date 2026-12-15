@@ -27,6 +27,9 @@ try {
     // NTLM hash); % is read by cmd.exe in the invite (%USERNAME%); a user name is short and plain.
     const bad8 = ['file://evil.example/share/repo', 'file://127.0.0.1/c$/x', 'file:C:/x', 'file:/C:/x', 'https://x/%USERNAME%', 'https://x/a%20b', 'ssh://%41@host/x/y', 'git@host:team/%PATH%', 'ssh://' + 'a'.repeat(70) + '@host/x/y'];
     check('N8: isRepoUrl refuses file: on a host, %, and a long or odd ssh user', !bad8.some(isRepoUrl), bad8.filter(isRepoUrl).join(' '));
+    // S3 (review 3): four or more slashes are the same UNC path (git clone opens //host/share), and a bare file:///.
+    const badUnc = ['file:////evil.example/share/x', 'FILE:////127.0.0.1/c$/x', 'file://///evil.example/share', 'file:///', 'file:///\\\\evil.example\\share', 'file:///\\evil.example/share'];
+    check('isRepoUrl refuses file:////host/share and other UNC spellings after file:///', !badUnc.some(isRepoUrl), badUnc.filter(isRepoUrl).join(' '));
     const good8 = ['file:///home/me/app', 'file:///C:/work/app', 'ssh://git@host.example/x/y', 'ssh://deploy.user-1@host.example:22/x/y.git', 'https://user@host.example/x/y'];
     check('N8: …and still takes local file:/// folders and ssh users', good8.every(isRepoUrl), good8.filter((g) => !isRepoUrl(g)).join(' '));
     const t0 = Date.now(); isRepoUrl('ssh://' + 'a'.repeat(450) + '!'); isRepoUrl('ssh://' + '.'.repeat(490));
@@ -38,6 +41,8 @@ try {
     check('H1: the server refuses a repo that is a git option', r.status === 400 && /git address/.test(j.error || ''), `${r.status} ${JSON.stringify(j)}`);
     const r2 = await api('/settings', { method: 'PUT', body: { repo: 'https://x.example/$(touch$IFS/tmp/p)' } });
     check('H1: …and one with shell characters', r2.status === 400, String(r2.status));
+    const rUnc = await api('/settings', { method: 'PUT', body: { repo: 'file:////evil.example/share/x' } });
+    check('the server refuses a file:////host/share repo (join would clone from that host)', rUnc.status === 400, String(rUnc.status));
     const r3 = await api('/settings', { method: 'PUT', body: { repo: 'https://github.com/team/vote-app' } });
     check('H1: a normal repo address is saved', r3.status === 200 && (await r3.json()).repo === 'https://github.com/team/vote-app', String(r3.status));
   }
