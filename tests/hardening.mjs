@@ -136,6 +136,17 @@ try {
       send(res, 404, {});
     });
     check('N9: …and the moved_to address of a moved board', /now at http:\/\/127\.0\.0\.1:\d+\/b\/x/.test(moved) && !CTRL.test(moved.replace(/\r?\n/g, '')), JSON.stringify(moved.slice(0, 400)));
+    // The repo setting's last part names the folder join suggests and clones into, next to the agent-board folder:
+    // ".", ".." (that folder's parent or grandparent) and "d:stuff" (another drive) are no folder name.
+    for (const repo of ['https://h.example/.', 'https://h.example/..', 'https://h.example/d:stuff']) {
+      const said = await joinAgainst((req, res) => {
+        if (req.url.startsWith('/api/state')) return send(res, 200, { board: { name: 'B', slug: 'b' }, settings: { goal: 'g', repo }, presence: [], tasks: [], events: [] });
+        if (req.url.startsWith('/health')) return send(res, 200, { app: 'agent-board', version: 'x' });
+        send(res, 404, {});
+      });
+      const question = (said.match(/Path to your copy of the project repo[^\n]*: /) || [''])[0];
+      check(`S6: a repo setting ending in "${repo.split('/').pop()}" picks no folder to clone into or set up`, /doesn't end in a plain folder name, so join won't offer to clone it/.test(said) && question && !/\]: $/.test(question) && !/clone it into|cloned|git clone failed/.test(said), said.slice(0, 600));
+    }
 
     const r = await api('/settings', { method: 'PUT', body: { goal: `Ship the vote app\x1b[31m red\x07\r\nline two\ttab` } });
     const s = await r.json();

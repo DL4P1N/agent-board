@@ -276,7 +276,15 @@ for (const t of tools) {
 const boardRepo = String(boardState?.settings?.repo || '');
 const projectUrl = isRepoUrl(boardRepo) ? boardRepo : '';
 if (boardRepo && !projectUrl) console.log(`  • the board's project repo setting isn't a plain git address, so join won't clone it: ${JSON.stringify(printable(boardRepo).slice(0, 200))}`);
-const projectName = projectUrl ? path.basename(projectUrl.replace(/\.git$/, '').replace(/[\\/]+$/, '')) : '';
+// The address's last part names the folder it is cloned into, next to this one: only a plain name. "." or ".." would
+// be this folder's parent (where join would then set the tools up), "d:stuff" a folder on another drive. In a
+// user@host:path address only the path counts.
+const projectName = (() => {
+  const last = projectUrl ? path.basename(projectUrl.replace(/^[\w.~+-]+@[\w.-]+:/, '').replace(/\.git$/, '').replace(/[\\/]+$/, '')) : '';
+  if (/^[\w.-]+$/.test(last) && /[a-z0-9]/i.test(last)) return last;
+  if (projectUrl) console.log(`  • the board's project repo address doesn't end in a plain folder name, so join won't offer to clone it: ${JSON.stringify(printable(projectUrl).slice(0, 200))}`);
+  return '';
+})();
 const sibling = projectName ? path.resolve(ROOT, '..', projectName) : '';
 if (!args.repo) {
   const why = multi
@@ -285,12 +293,12 @@ if (!args.repo) {
     : tools.includes('cursor') ? 'installs the /board command there; blank to skip'
     : tools.includes('claude') ? `installs the auto-wake hook${gitAllow ? ' and pre-approves git/gh' : ''} there, so agents don't stall on permission prompts; blank to skip` :'so join can tell you where to start your agent; blank to skip';
   const def = previous?.agents?.[0]?.dir || hereRepo() || (sibling && fs.existsSync(sibling) ? sibling : '');
-  if (projectUrl && !def && rl) console.log(`\nThe team's project is ${projectUrl}. Leave the next answer blank to clone it into ${sibling}.`);
+  if (sibling && !def && rl) console.log(`\nThe team's project is ${projectUrl}. Leave the next answer blank to clone it into ${sibling}.`);
   let r = await ask(`Path to your copy of the project repo (${why})`, def);
   // Required here (and blank won't clone it): ask again rather than fail later.
-  for (let i = 0; i < 3 && !r && rl && /^required/.test(why) && !(projectUrl && !fs.existsSync(sibling)); i++) r = await ask(`A repo path is ${why}. Path to your copy of the project repo`, def);
+  for (let i = 0; i < 3 && !r && rl && /^required/.test(why) && !(sibling && !fs.existsSync(sibling)); i++) r = await ask(`A repo path is ${why}. Path to your copy of the project repo`, def);
   if (r) args.repo = r.replace(/^["']|["']$/g, '');
-  else if (projectUrl && rl && !fs.existsSync(sibling)) {
+  else if (sibling && rl && !fs.existsSync(sibling)) {
     const c = run('git', ['clone', '--', projectUrl, sibling]);
     if (c.status === 0) { ok(`cloned ${projectUrl} → ${sibling}`); args.repo = sibling; }
     else bad(`git clone failed: ${(c.stderr || '').trim().split('\n').pop()}`);
