@@ -183,6 +183,19 @@ check('then the reserving laptop sees it taken by a connected agent', r.body.tak
 r = await api('/names/olduser?laptop=anylap123');
 check('an agent with no laptop id counts as taken', r.body.taken === true && r.body.holders[0]?.agent === 'olduser', JSON.stringify(r.body));
 
+// No laptop id (an older setup): the network address stands for the laptop. One machine reaching the board over IPv4
+// and then IPv6 loopback ("localhost" can be either) is one laptop, not a name on two.
+{
+  const via = async (host) => {
+    const c = new Client({ name: 'claude-code', version: '1' });
+    await c.connect(new StreamableHTTPClientTransport(new URL(`http://${host}:${board.port}/mcp?agent=loopy&token=${AGENT_TOKEN}`)));
+    await c.callTool({ name: 'board_status', arguments: {} });
+  };
+  await via('127.0.0.1'); await via('[::1]');
+  const p = (await human('/state')).presence.find((x) => x.kind === 'agent' && x.name === 'loopy');
+  check('no laptop id: one name over IPv4 and IPv6 loopback is one laptop (no clash)', !!p && !p.conflict, JSON.stringify(p?.conflict));
+}
+
 // The viewer token can't use it.
 const { viewerTokenFor } = await import('../src/tokens.js');
 r = await api('/names/alice?laptop=x', { token: viewerTokenFor(board.token) });
