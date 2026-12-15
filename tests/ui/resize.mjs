@@ -280,6 +280,191 @@ try {
     await close(p);
   });
 
+  // ---- the right column's foot sets where Activity ends: Activity folded, it has none and the column is its default ----
+  await block('Activity folded', async () => {
+    const p = await open({ w: 1440, h: 900 });
+    await p.click('[data-o-fold="act"]'); await settle(p);
+    const f0 = await geo(p);
+    check('Activity folded: no separator on the right column\'s foot', !(await shown(p)).includes('rcolh'), (await shown(p)).join(','));
+    await p.click('[data-o-fold="act"]'); await settle(p);
+    await drag(p, 'rsz-rcolh', 0, -70);
+    const s1 = await geo(p);
+    await p.click('[data-o-fold="act"]'); await settle(p);
+    const f1 = await geo(p);
+    check('a foot set, then Activity folded: Agents as tall as with nothing set (the column at its default), the size kept', near(f1.right.h, f0.right.h) && near(f1.stack, f0.stack) && near(f1.saved.rcolH, s1.saved.rcolH), JSON.stringify({ unset: [f0.right.h, f0.stack], set: [f1.right.h, f1.stack], saved: f1.saved }));
+    await p.click('[data-o-fold="act"]'); await settle(p);
+    check('… Activity opened again: the column ends where it was set', near((await geo(p)).stack, s1.stack), JSON.stringify([(await geo(p)).stack, s1.stack]));
+    // Home and End: the value said is where the column's panels end.
+    await p.keyboard.press('Shift'); await p.$eval('#rsz-rcolh', (e) => e.focus());
+    const ends = [];
+    for (const key of ['End', 'Home', 'ArrowDown']) {
+      await p.keyboard.press(key); const g = await geo(p), a = await aria(p, 'rsz-rcolh');
+      ends.push({ key, now: a.now, min: a.min, max: a.max, stack: g.stack - g.rcol.t });
+    }
+    check('End, Home, ArrowDown on it: aria-valuenow is where the panels end (the largest, the smallest, 16px more)', near(ends[0].now, ends[0].stack) && ends[0].now === ends[0].max && near(ends[1].now, ends[1].stack) && ends[1].now === ends[1].min && near(ends[2].stack, ends[1].stack + 16) && near(ends[2].now, ends[2].stack), JSON.stringify(ends));
+    await close(p);
+  });
+
+  // ---- the edges next to Activity: the other panel's height held while dragging is not left behind by a reset or a cancel ----
+  await block('held', async () => {
+    const p = await open({ w: 1440, h: 900 });
+    await p.click('#l-tog'); await settle(p);
+    const g0 = await geo(p);
+    await drag(p, 'rsz-agents', 0, -40);
+    const g1 = await geo(p);
+    check('dragging the edge under Agents: File locks held at its height', near(g1.locks.h, g0.locks.h) && near(g1.saved.agents, g1.right.h), JSON.stringify(g1.saved));
+    await p.keyboard.press('Shift'); await p.$eval('#rsz-agents', (e) => e.focus()); await p.keyboard.press('Enter');
+    const g2 = await geo(p);
+    check('Enter on it: nothing saved (File locks\' held height goes too), both back to their defaults', !Object.keys(g2.saved).length && !g2.sized.length && near(g2.right.h, g0.right.h) && near(g2.locks.h, g0.locks.h), JSON.stringify(g2.saved));
+    // Escape in the middle of a drag of the other edge (down: Activity is at its minimum here, File locks gives).
+    const c = await p.$eval('#rsz-locks', (e) => { const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
+    await p.mouse.move(c.x, c.y); await p.mouse.down(); for (let i = 1; i <= 5; i++) await p.mouse.move(c.x, c.y + 6 * i);
+    const mid = await geo(p);
+    await p.keyboard.press('Escape'); await p.mouse.up(); await sleep(60);
+    const g3 = await geo(p);
+    check('Escape while dragging the edge above File locks: as before the drag, nothing saved', near(mid.locks.h, g0.locks.h - 30) && !Object.keys(g3.saved).length && !g3.sized.length && near(g3.locks.h, g0.locks.h) && near(g3.right.h, g0.right.h), JSON.stringify({ mid: mid.locks.h, saved: g3.saved, sized: g3.sized }));
+    // A size the user set for File locks stays when the edge under Agents is reset.
+    await drag(p, 'rsz-locks', 0, 20); await drag(p, 'rsz-agents', 0, -20);
+    await p.$eval('#rsz-agents', (e) => e.focus()); await p.keyboard.press('Enter');
+    const g4 = await geo(p);
+    check('File locks set by the user, then the edge under Agents reset: File locks\' size stays', near(g4.saved.locks, g0.locks.h - 20) && !('agents' in g4.saved) && !('held' in g4.saved), JSON.stringify(g4.saved));
+    await close(p);
+  });
+
+  // ---- pointers: one drag at a time; a drag the browser takes over is cancelled ----
+  await block('pointers', async () => {
+    const p = await open({ w: 1440, h: 900 });
+    const g0 = await geo(p);
+    const start = async (id) => {
+      const c = await p.$eval(`#${id}`, (e) => { const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + Math.min(b.height / 2, 200) }; });
+      await p.mouse.move(c.x, c.y); await p.mouse.down(); for (let i = 1; i <= 4; i++) await p.mouse.move(c.x + 10 * i, c.y);
+    };
+    await start('rsz-left');
+    // A second pointer (a finger, say) down on another separator while dragging.
+    const two = await p.evaluate(() => {
+      const e = document.getElementById('rsz-right'), b = e.getBoundingClientRect();
+      e.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 77, pointerType: 'touch', isPrimary: false, button: 0, buttons: 1, bubbles: true, clientX: b.left + 12, clientY: b.top + 300 }));
+      return { left: document.getElementById('rsz-left').classList.contains('on'), right: document.getElementById('rsz-right').classList.contains('on') };
+    });
+    await p.mouse.up(); await sleep(60);
+    const g1 = await geo(p);
+    const on = await p.evaluate(() => document.querySelectorAll('.rsz.on').length);
+    check('a second pointer down while dragging: ignored, the first drag goes on and ends with its own size, no separator left marked', two.left && !two.right && near(g1.left.w, g0.left.w + 40) && near(g1.saved.left, g1.left.w) && !('right' in g1.saved) && on === 0, JSON.stringify({ two, saved: g1.saved, on }));
+    // pointercancel (the browser takes the pointer, e.g. for a gesture) and a lost capture: the drag is cancelled.
+    for (const how of ['pointercancel', 'lostpointercapture']) {
+      const b0 = await geo(p);
+      await start('rsz-left');
+      await p.evaluate((how) => {
+        const e = document.getElementById('rsz-left');
+        if (how === 'pointercancel') e.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1, pointerType: 'mouse', isPrimary: true, bubbles: true }));
+        else e.releasePointerCapture(1);
+      }, how);
+      // The capture let go is told at the next pointer event: one more move (which a drag still going on would follow).
+      const at = await p.$eval('#rsz-left', (e) => { const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + 200 }; });
+      await p.mouse.move(at.x + 30, at.y); await sleep(30);
+      const mid = await geo(p);
+      await p.mouse.up(); await sleep(60);
+      const b1 = await geo(p);
+      check(`${how} in the middle of a drag: cancelled, the width and what is saved as before`, near(mid.left.w, b0.left.w) && near(b1.left.w, b0.left.w) && b1.saved.left === b0.saved.left, JSON.stringify({ before: b0.left.w, mid: mid.left.w, after: b1.left.w, saved: [b0.saved.left, b1.saved.left] }));
+    }
+    // The values: measured for the separator in use, the rest once the layout has been still for a moment, not on
+    // every frame of a change. Counted: the elements put in to measure a length (resize.js measure). Frames further
+    // apart than that moment (a busy machine) may each bring one pass over all of them, no more.
+    await p.evaluate(() => document.activeElement?.blur());
+    const cost = await p.evaluate(async () => {
+      let probes = 0; const orig = Element.prototype.append;
+      Element.prototype.append = function (...a) { if (a[0]?.style?.visibility === 'hidden') probes++; return orig.apply(this, a); };
+      const frame = () => new Promise((r) => requestAnimationFrame(r)), quiet = () => new Promise((r) => setTimeout(r, 500));
+      const l = document.getElementById('o-left'), h0 = l.getBoundingClientRect().height;
+      // One pass: a single change, then still.
+      await quiet(); probes = 0; l.style.height = `${h0 - 2}px`; await frame(); await quiet(); const pass = probes;
+      probes = 0; let gaps = 0, t = performance.now();
+      for (let i = 1; i <= 12; i++) { l.style.height = `${h0 - 4 * i}px`; await frame(); const n = performance.now(); if (n - t > 100) gaps++; t = n; }
+      const during = probes, el = document.getElementById('rsz-lefth');
+      await quiet();
+      const after = Number(el.getAttribute('aria-valuenow')), want = Math.round(l.getBoundingClientRect().height);
+      Element.prototype.append = orig; l.style.height = ''; return { pass, during, gaps, after, want };
+    });
+    check('a panel changing size on 12 frames running: the separators\' values not measured on each frame, all up to date once it is still', cost.pass > 0 && cost.during <= cost.pass * cost.gaps && cost.after === cost.want, JSON.stringify(cost));
+    await close(p);
+  });
+
+  // ---- without dragging (WCAG 2.5.7): a click shows step buttons across the line ----
+  await block('steps', async () => {
+    const p = await open({ w: 1440, h: 900 });
+    const g0 = await geo(p);
+    for (const [id, dim, grow] of [['rsz-agents', 'right', 1], ['rsz-left', 'left', 1]]) {
+      const c = await p.$eval(`#${id}`, (e) => { const b = e.getBoundingClientRect(); return { x: b.left + Math.min(b.width / 2, 120), y: b.top + Math.min(b.height / 2, 150) }; });
+      await p.mouse.click(c.x, c.y); await sleep(60);
+      const st = await p.evaluate((id) => {
+        const s = document.querySelector('.rsz-steps'), sep = document.getElementById(id), r = sep.getBoundingClientRect();
+        if (!s || s.hidden) return { shown: false };
+        const bs = [...s.querySelectorAll('button')].map((b) => { const q = b.getBoundingClientRect(); return { w: Math.round(q.width), h: Math.round(q.height), cx: q.left + q.width / 2, cy: q.top + q.height / 2, label: b.getAttribute('aria-label'), at: document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2) === b || b.contains(document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2)) }; });
+        const x = sep.getAttribute('aria-orientation') === 'vertical', line = x ? r.left + r.width / 2 : r.top + r.height / 2;
+        return { shown: true, focused: document.activeElement === sep, n: bs.length, size: bs.every((b) => b.w >= 24 && b.h >= 24), across: x ? bs[0].cx < line && bs[1].cx > line : bs[0].cy < line && bs[1].cy > line, top: bs.every((b) => b.at), labels: bs.map((b) => b.label) };
+      }, id);
+      check(`${id}: a click without moving focuses it and shows two 24px step buttons, one each side of its line, labelled`, st.shown && st.focused && st.n === 2 && st.size && st.across && st.top && st.labels.every(Boolean), JSON.stringify(st));
+      const b = await p.$$eval('.rsz-steps button', (bs) => bs.map((q) => { const r = q.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }));
+      const before = (await geo(p))[dim];
+      await p.mouse.click(b[1].x, b[1].y); await sleep(40);
+      const mid = (await geo(p))[dim];
+      const b2 = await p.$$eval('.rsz-steps button', (bs) => bs.map((q) => { const r = q.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }));
+      await p.mouse.click(b2[0].x, b2[0].y); await sleep(40);
+      // The buttons follow the line: found again before the next click.
+      const b3 = await p.$$eval('.rsz-steps button', (bs) => bs.map((q) => { const r = q.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }));
+      await p.mouse.click(b3[0].x, b3[0].y); await sleep(40);
+      const g = await geo(p), still = await p.evaluate((id) => document.activeElement?.id === id && !document.querySelector('.rsz-steps').hidden, id);
+      const key = id === 'rsz-agents' ? 'h' : 'w';
+      check(`${id}: its second button moves the edge one step (16px) its way, the first back, the buttons following the line; the separator keeps focus`, mid[key] === before[key] + 16 * grow && g[dim][key] === before[key] - 16 * grow && still, JSON.stringify({ before: before[key], mid: mid[key], after: g[dim][key], still }));
+      await p.keyboard.press('Tab'); await sleep(40);
+      check(`${id}: focus moved on: the buttons go`, await p.evaluate(() => document.querySelector('.rsz-steps').hidden));
+    }
+    await close(p);
+  });
+
+  // ---- a separator's reach over a control (WCAG 2.5.8): there the pointer is the control's ----
+  for (const view of ['board', 'office']) await block(`over controls ${view}`, async () => {
+    const p = await open({ w: 1280, h: 800, view });
+    if (view === 'office' && !webgl) { await close(p); return; }
+    await p.click('#l-tog'); await settle(p); await p.mouse.move(5, 5);
+    // Points inside each shown separator with a control under it (at most 2 each).
+    const pts = await p.evaluate(() => {
+      const CTL = 'a[href], button, input, select, textarea, summary, label, [role="button"], [role="tab"], [role="link"], [role="option"], [role="menuitem"], [draggable="true"], [tabindex="0"]:not(.rsz, [role="log"])';
+      const out = [];
+      for (const e of [...document.querySelectorAll('.rsz')].filter((x) => x.offsetWidth)) {
+        const b = e.getBoundingClientRect(); let n = 0;
+        for (let u = 2; u < (b.width > b.height ? b.width : b.height) && n < 2; u += 6) for (let v = 1; v < 24 && n < 2; v += 3) {
+          const x = b.width > b.height ? b.left + u : b.left + v, y = b.width > b.height ? b.top + v : b.top + u;
+          if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || document.elementFromPoint(x, y) !== e) continue;
+          const under = document.elementsFromPoint(x, y).find((q) => q !== e && !e.contains(q))?.closest(CTL);
+          if (under && !under.contains(e)) { out.push({ k: e.dataset.rsz, x, y, ctl: under.id || under.className || under.tagName }); n++; u += 40; }
+        }
+      }
+      return out;
+    });
+    // The clicks there are recorded and stopped before the app sees them (the controls do nothing here).
+    await p.evaluate(() => { window.__got = []; window.__stop = (ev) => { window.__got.push(ev); ev.stopPropagation(); ev.preventDefault(); }; for (const t of ['pointerdown', 'click']) addEventListener(t, window.__stop, true); });
+    const res = [];
+    for (const q of pts) {
+      await p.mouse.move(q.x + 1, q.y + 1); await p.mouse.move(q.x, q.y); await sleep(30);
+      await p.mouse.down(); await p.mouse.up(); await sleep(30);
+      res.push({ ...q, ...await p.evaluate(({ k, x, y }) => {
+        const sep = document.getElementById(`rsz-${k}`), ctl = document.elementsFromPoint(x, y).find((q) => q !== sep);
+        const got = window.__got.splice(0).map((ev) => ev.target);
+        return { hover: sep.matches(':hover'), hit: got.length === 2 && got.every((t) => t !== sep && (ctl === t || ctl.contains(t) || t.contains(ctl))) };
+      }, q) });
+    }
+    check(`${view}, 1280x800: where a separator reaches over a control (${pts.length} found: ${[...new Set(pts.map((q) => q.k))].join(',')}), the pointer is the control's: the separator not hovered, the click the control's`, pts.length > 0 && res.every((r) => !r.hover && r.hit), JSON.stringify(res.filter((r) => r.hover || !r.hit).concat(pts.length ? [] : ['none found'])));
+    // Off the control, over its gutter, the separator is a target again.
+    if (pts.length) {
+      const q = pts[0];
+      const g = await p.$eval(`#rsz-${q.k}`, (e) => { const b = e.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + Math.min(b.height / 2, 300) }; });
+      await p.mouse.move(g.x, g.y + 1); await p.mouse.move(g.x, g.y); await sleep(30);
+      check(`${view}: moved on to the gutter, the separator is hovered again`, await p.$eval(`#rsz-${q.k}`, (e) => e.matches(':hover') && !e.classList.contains('thru')));
+    }
+    await close(p);
+  });
+
   // ---- 3D: the side widths with the centre between them, the Tasks window's docked height, expanded and folded ----
   await block('3D', async () => {
     const o = await open({ w: 1440, h: 900, view: 'office' });
@@ -318,6 +503,14 @@ try {
     const df = await geo(o);
     check('Enter on it: back to the docked default (as tall as its cards, up to 65% of the room)', !df.sized.includes('o-tasks') && !('tasks3d' in df.saved) && near(df.tasks.h, g0.tasks.h, 2), JSON.stringify({ h: df.tasks.h, def: g0.tasks.h }));
     await o.screenshot({ path: `${out}/office-1440.png` });
+    // Its foot at its lowest, expanded, then the window made shorter: the docked height the room is framed for
+    // (rsTasksH: panels.js frames the room under it while it is expanded) is the one it docks at, kept inside the room.
+    await o.keyboard.press('End'); await o.click('#o-tasks-max'); await settle(o);
+    await o.setViewport({ width: 1440, height: 650 }); await settle(o);
+    const framed = await o.evaluate(async () => (await import(new URL('js/resize.js', document.baseURI).href)).rsTasksH());
+    await o.click('#o-tasks-max'); await settle(o);
+    const dk2 = await geo(o);
+    check('expanded, the window made shorter: the room is framed for the height it docks at (inside the room), not the saved one', near(framed, dk2.tasks.h, 2) && dk2.saved.tasks3d > dk2.tasks.h + 20, JSON.stringify({ framed, docked: dk2.tasks.h, saved: dk2.saved.tasks3d }));
     await close(o);
   });
 

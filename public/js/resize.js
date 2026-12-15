@@ -3,7 +3,8 @@
 // panels then end above the foot), the edges between Agents, Activity and File locks set Agents' and File locks'
 // heights (Activity takes the rest), and the Tasks panel's foot sets its height (docked, with 3D on: a size of its
 // own). Each edge is a separator (index.html; drawn in board.css): dragged, or focused and moved with the arrow keys
-// (Shift: further), Home / End for the smallest / largest, Enter or a double-click for the default. The sizes are
+// (Shift: further), Home / End for the smallest / largest, Enter or a double-click for the default; clicked without
+// dragging, it shows two step buttons that move it as the arrow keys do. The sizes are
 // remembered per board in this browser (state.js: sizes) and kept inside what the window leaves room for (on load, on
 // a resize, after a fold), the saved size itself kept for a larger window again. Nothing saved, nothing is set: the
 // layout is the one the CSS gives.
@@ -107,20 +108,28 @@ function rsApply() {
     if (l != null) l = clamp(l, [SIDE_MIN, hi(r != null ? SIDE_MIN : def)]);
     if (r != null) r = clamp(r, [SIDE_MIN, hi(l ?? def)]);
   }
+  const was = shown();
   setW('--dock-l', l); setW('--dock-r', r);
   // Heights: Needs attention; the right column, then Agents and File locks in it; the Tasks panel. A folded panel keeps
-  // its size for when it opens.
+  // its size for when it opens (and the right column its height while Activity is folded: board.css sets it only with
+  // Activity open, the one that fills it).
   if (can && gliding()) { rsSoon(); } else {
     const one = (k) => {
       const box = $(H[k].box); let v = saved(keyOf(k));
-      if (v != null && can && box.offsetHeight && !folded(box) && !(k === 'tasks' && office() && box.classList.contains('max'))) v = clamp(v, range(k));
+      // The Tasks panel's range doesn't depend on its own state: kept inside the room folded or expanded too, so it opens
+      // or docks straight to the height it will keep.
+      if (v != null && can && box.offsetHeight && (k === 'tasks' || !folded(box)) && !(k === 'rcolh' && folded($('o-act')))) v = clamp(v, range(k));
       setH(box, v);
     };
     for (const k of ['lefth', 'rcolh', 'agents', 'locks', 'tasks']) one(k);
     if (can) fitRcol();
   }
   if (can) { rsEnd(); ariaSoon(); }
+  // A size kept inside a smaller window (the Tasks window's above all) changes what the 3D room is framed around.
+  if (shown() !== was) changed();
 }
+// The sizes set now, as one string (to tell whether applying them changed any).
+const shown = () => [root.style.getPropertyValue('--dock-l'), root.style.getPropertyValue('--dock-r'), ...['o-left', 'o-rcol', 'o-right', 'o-locks', 'o-tasks'].map((id) => $(id).style.getPropertyValue('--rsz-h'))].join();
 // Sized Agents and File locks are exactly their height (they don't shrink with the column): when the column has less
 // room than they and Activity's minimum need, File locks gives way first, then Agents, each down to its own minimum
 // (what is shown changes, not what is saved, so a taller window brings their sizes back).
@@ -158,11 +167,13 @@ if ('ResizeObserver' in window) {
 // A separator's value and range (aria-valuenow/min/max). Measuring them takes a layout or two each, so not on every
 // frame of a fold: the one in use (focused, dragged) at once, all of them once the layout has been still for a moment
 // (a timer, not a frame: it runs on a busy machine drawing few frames too), and each again as it gets focus (a
-// keyboard user always reaches one with its value; the page starts hidden, before the sign-in, with none).
+// keyboard user always reaches one with its value; the page starts hidden, before the sign-in, with none). Step
+// buttons shown follow their separator.
 let ariaT = 0;
 const inUse = () => drag?.el || (document.activeElement?.matches?.('.rsz') ? document.activeElement : null);
 function ariaSoon() {
   const el = inUse(); if (el) aria(el.dataset.rsz);
+  if (steps.el && !steps.hidden) place();
   clearTimeout(ariaT); ariaT = setTimeout(() => { if (WIDE.matches) for (const k of Object.keys(H)) aria(k); }, 120);
 }
 document.addEventListener('focusin', (ev) => { if (ev.target.matches?.('.rsz')) aria(ev.target.dataset.rsz); });
@@ -176,58 +187,142 @@ function aria(k) {
 // What else follows a size (the 3D room's framing: panels.js).
 let changed = () => {};
 function rsOnChange(fn) { changed = fn; }
+const pair = (k) => (k === 'agents' ? 'locks' : k === 'locks' ? 'agents' : null);
 function set(k, v, save = true) {
   // An edge next to Activity trades height between Activity and that panel only: the panel on Activity's other side
-  // (open, with no size of its own yet) is held at the height it has now.
-  if (k === 'agents' || k === 'locks') {
-    const o = k === 'agents' ? 'locks' : 'agents', ob = $(H[o].box);
-    if (sizes[keyOf(o)] == null && ob.offsetHeight && !folded(ob)) sizes[keyOf(o)] = cur(o);
+  // (open, with no size of its own yet) is held at the height it has now. That size isn't the user's own: `held` names
+  // it, so resetting the edge that set it (or cancelling its drag) takes it away again.
+  const o = pair(k);
+  if (o) {
+    const ob = $(H[o].box);
+    if (sizes.held === k) delete sizes.held; // now the user's own
+    if (sizes[o] == null && ob.offsetHeight && !folded(ob)) { sizes[o] = cur(o); sizes.held = o; }
   }
   sizes[keyOf(k)] = clamp(v, range(k)); rsApply(); if (save) sizesSave(); changed();
 }
-function reset(k) { delete sizes[keyOf(k)]; sizesSave(); rsApply(); changed(); }
-// The docked 3D Tasks window's height when one is set (panels.js oFrame frames the room under it).
+function reset(k) {
+  delete sizes[keyOf(k)];
+  if (sizes.held === k) delete sizes.held;
+  else if (pair(k) && sizes.held === pair(k)) { delete sizes[sizes.held]; delete sizes.held; }
+  sizesSave(); rsApply(); changed();
+}
+// The docked 3D Tasks window's height when one is set (kept inside the room expanded too: panels.js oFrame frames the
+// room under it as if docked).
 function rsTasksH() { const t = $('o-tasks'); return office() && t.classList.contains('sized') ? parseFloat(t.style.getPropertyValue('--rsz-h')) || 0 : 0; }
 
-// Dragging: the pointer is captured, so the drag goes on outside the separator (over the room, the page).
+// Dragging: the pointer is captured, so the drag goes on outside the separator (over the room, the page). One pointer
+// at a time: a second one while dragging is ignored.
 let drag = null;
 document.addEventListener('pointerdown', (ev) => {
-  const el = ev.target.closest?.('.rsz'); if (!el || ev.button !== 0) return;
+  const el = ev.target.closest?.('.rsz'); if (!el || ev.button !== 0 || drag) return;
+  // A touch (no hover first) on a separator where it lies over a control: let through at once, the tap is the
+  // control's (Chrome hit-tests a tap's click where it ends).
+  const ctl = under(el, ev.clientX, ev.clientY);
+  if (ctl) { thruOn(el, ctl); return; }
   const k = el.dataset.rsz;
   try { el.setPointerCapture(ev.pointerId); } catch {}
-  drag = { k, el, id: ev.pointerId, x: ev.clientX, y: ev.clientY, v: cur(k), was: sizes[keyOf(k)], moved: false };
+  drag = { k, el, id: ev.pointerId, x: ev.clientX, y: ev.clientY, v: cur(k), was: JSON.stringify(sizes), moved: false };
   el.classList.add('on'); root.classList.add(`rsz-drag-${H[k].axis}`);
 });
 document.addEventListener('pointermove', (ev) => {
-  if (!drag || ev.pointerId !== drag.id) return;
+  if (!drag) { thruCheck(ev); return; }
+  if (ev.pointerId !== drag.id) return;
   const d = H[drag.k].axis === 'x' ? ev.clientX - drag.x : ev.clientY - drag.y;
   if (!drag.moved && Math.abs(d) < 2) return;
+  if (!drag.moved) stepsHide();
   drag.moved = true; set(drag.k, drag.v + H[drag.k].dir * d, false);
 });
+// A drag ended: kept (the pointer let go), or cancelled (Escape, the browser taking the pointer over, the capture
+// lost): then every size is as it was before it, the one held for the other panel too. Let go without moving, the
+// separator shows its step buttons.
 function dragEnd(cancel = false) {
-  const { el, k, was, moved } = drag; drag = null;
+  const { el, was, moved, x, y } = drag; drag = null;
   el.classList.remove('on'); root.classList.remove('rsz-drag-x', 'rsz-drag-y');
-  if (!moved) return;
-  if (cancel) { if (was === undefined) delete sizes[keyOf(k)]; else sizes[keyOf(k)] = was; rsApply(); changed(); }
+  if (!moved) { if (!cancel) stepsShow(el, x, y); return; }
+  if (cancel) { for (const key of Object.keys(sizes)) delete sizes[key]; Object.assign(sizes, JSON.parse(was)); rsApply(); changed(); }
   sizesSave();
 }
-for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, (ev) => { if (drag && ev.pointerId === drag.id) dragEnd(); });
+document.addEventListener('pointerup', (ev) => { if (drag && ev.pointerId === drag.id) dragEnd(); });
+// Chrome can start dragging a task card (HTML drag and drop) from under a separator being dragged, which takes the
+// pointer away (pointercancel): none starts while a separator is.
+document.addEventListener('dragstart', (ev) => { if (drag) ev.preventDefault(); }, true);
+for (const t of ['pointercancel', 'lostpointercapture']) document.addEventListener(t, (ev) => { if (drag && ev.pointerId === drag.id) dragEnd(true); }, true);
 document.addEventListener('dblclick', (ev) => { const el = ev.target.closest?.('.rsz'); if (el) { ev.preventDefault(); reset(el.dataset.rsz); } });
+// The arrow keys (and the step buttons) move the edge; Shift: further.
+const step = (k, by, big) => set(k, cur(k) + H[k].dir * by * (big ? STEP_BIG : STEP));
 document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && drag) { dragEnd(true); ev.preventDefault(); return; }
   const el = ev.target.closest?.('.rsz'); if (!el || ev.altKey || ev.ctrlKey || ev.metaKey) return;
-  const k = el.dataset.rsz, h = H[k], step = ev.shiftKey ? STEP_BIG : STEP;
+  const k = el.dataset.rsz, h = H[k];
   const by = (h.axis === 'x' ? { ArrowLeft: -1, ArrowRight: 1 } : { ArrowUp: -1, ArrowDown: 1 })[ev.key];
-  if (by) set(k, cur(k) + h.dir * by * step);
+  if (by) step(k, by, ev.shiftKey);
   else if (ev.key === 'Home') set(k, range(k)[0]);
   else if (ev.key === 'End') set(k, range(k)[1]);
   else if (ev.key === 'Enter') reset(k);
-  else if (ev.key === 'Escape' && drag) dragEnd(true);
+  else if (ev.key === 'Escape' && !steps.hidden) stepsHide();
   else return;
   ev.preventDefault();
 });
 
+// A separator's 24px reach past its gutter into the panels on either side: where a control lies under it there (a
+// button, a card, an agent's row), the pointer is the control's. Hovered there, the separator lets the pointer through
+// (.thru) until it leaves the control.
+const CTL = 'a[href], button, input, select, textarea, summary, label, [role="button"], [role="tab"], [role="link"], [role="option"], [role="menuitem"], [draggable="true"], [tabindex="0"]:not(.rsz, [role="log"])';
+function under(el, x, y) {
+  const e = document.elementsFromPoint(x, y).find((n) => n !== el && !el.contains(n));
+  const c = e?.closest(CTL); return c && !c.contains(el) ? c : null;
+}
+let thru = null;
+function thruOn(el, ctl) { thruOff(); el.classList.add('thru'); thru = { el, ctl }; }
+function thruOff() { if (thru) { thru.el.classList.remove('thru'); thru = null; } }
+function thruCheck(ev) {
+  if (thru && thru.ctl.contains(ev.target)) return;
+  // Off the control: the separator (let through until now) may be what is under the pointer.
+  const was = thru; thruOff();
+  const el = (was ? document.elementFromPoint(ev.clientX, ev.clientY) : ev.target)?.closest?.('.rsz'); if (!el) return;
+  const ctl = under(el, ev.clientX, ev.clientY); if (ctl) thruOn(el, ctl);
+}
+document.addEventListener('pointerover', (ev) => { if (!drag) thruCheck(ev); });
+
+// Resizing without dragging (a pointer alone, WCAG 2.5.7): a separator clicked (or tapped) without moving shows two
+// step buttons across its line, each moving the edge one step its way, as the arrow keys do; they go when the
+// separator loses focus. They don't take focus (the keyboard has the arrow keys).
+const steps = { el: null, sep: null, at: 0, hidden: true };
+function stepsShow(el, x, y) {
+  if (!steps.el) {
+    const d = document.createElement('div'); d.className = 'rsz-steps'; d.hidden = true;
+    d.innerHTML = '<button type="button" class="ghost icon" tabindex="-1" data-by="-1"></button><button type="button" class="ghost icon" tabindex="-1" data-by="1"></button>';
+    d.addEventListener('pointerdown', (ev) => ev.preventDefault()); // the separator keeps focus
+    d.addEventListener('click', (ev) => { const b = ev.target.closest('button'); if (b && steps.sep) { step(steps.sep.dataset.rsz, Number(b.dataset.by), ev.shiftKey); place(); } });
+    document.body.append(d); steps.el = d;
+  }
+  const k = el.dataset.rsz, x2 = H[k].axis === 'x', name = el.getAttribute('aria-label');
+  const words = x2 ? ['left', 'right'] : ['up', 'down'];
+  steps.el.classList.toggle('x', x2);
+  steps.el.querySelectorAll('button').forEach((b, i) => {
+    b.setAttribute('aria-label', `${name}: move ${words[i]}`); b.title = `Move ${words[i]}`;
+    b.innerHTML = `<svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="${x2 ? (i ? 'M6 3l5 5-5 5' : 'M10 3L5 8l5 5') : (i ? 'M3 6l5 5 5-5' : 'M3 10l5-5 5 5')}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  });
+  if (document.activeElement !== el) el.focus({ preventScroll: true });
+  steps.sep = el; steps.at = x2 ? y : x; steps.hidden = false; steps.el.hidden = false; el.classList.add('steps');
+  place();
+}
+function stepsHide() { if (steps.hidden) return; steps.hidden = true; steps.el.hidden = true; steps.sep?.classList.remove('steps'); steps.sep = null; }
+// Across the separator's line, next to where it was clicked (inside it).
+function place() {
+  const el = steps.sep; if (!el?.offsetWidth) { stepsHide(); return; }
+  const r = rect(el), S = steps.el.style, b = steps.el.firstElementChild.offsetWidth || 24, n = 2 * b + 2;
+  // Just past the pointer (a second click of a double-click lands on the separator, not on them), or before it where
+  // there's no room past it.
+  const along = (lo, hi) => { const g = 8; const v = steps.at + g + b <= hi ? steps.at + g : steps.at - g - b; return Math.min(hi - b, Math.max(lo, v)); };
+  if (H[el.dataset.rsz].axis === 'x') { S.left = `${Math.round(r.left + r.width / 2 - n / 2)}px`; S.top = `${Math.round(along(r.top, r.bottom))}px`; }
+  else { S.top = `${Math.round(r.top + r.height / 2 - n / 2)}px`; S.left = `${Math.round(along(r.left, r.right))}px`; }
+}
+document.addEventListener('focusout', (ev) => { if (ev.target === steps.sep) stepsHide(); });
+addEventListener('scroll', () => { if (!steps.hidden) place(); }); // the page scrolled: they go with the separator
+
 // A window resized (before it is drawn) or crossing 1280px, and another tab of this board resizing a panel.
-addEventListener('resize', rsApply);
+addEventListener('resize', () => { stepsHide(); rsApply(); });
 WIDE.addEventListener?.('change', rsApply);
 addEventListener('storage', (e) => {
   if (e.key !== nsKey('board-sizes')) return;
