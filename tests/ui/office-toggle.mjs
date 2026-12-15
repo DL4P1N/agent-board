@@ -427,9 +427,10 @@ try {
     await page.click('#l-tog');
     const lk1 = await locksOpen(page);
     check('3D: opening File locks takes its room from Activity, not Agents (with a full team Agents is at its tallest; it keeps its height while Activity has room to give)', lk1.tall && lk1.open && lk1.list && Math.abs(lk1.agents[1] - lk1.agents[0]) < 2 && lk1.act[1] < lk1.act[0] && lk1.act[1] >= 200 && lk1.closed, JSON.stringify(lk1));
+    // A visually hidden control (a card's Open button, for screen readers) is no pointer target: not counted.
     const small = await page.evaluate(() => {
       const out = [];
-      for (const b of $('main').querySelectorAll('button, textarea, select')) { const r = b.getBoundingClientRect(); if (r.width && r.height && (r.height < 24 || r.width < 24) && !b.matches('.link')) out.push(`${b.id || b.dataset.fk || b.className || b.textContent} ${Math.round(r.width)}x${Math.round(r.height)}`); }
+      for (const b of $('main').querySelectorAll('button, textarea, select')) { const r = b.getBoundingClientRect(); if (r.width && r.height && (r.height < 24 || r.width < 24) && !b.matches('.link, .vh')) out.push(`${b.id || b.dataset.fk || b.className || b.textContent} ${Math.round(r.width)}x${Math.round(r.height)}`); }
       const walk = document.createTreeWalker($('main'), NodeFilter.SHOW_TEXT);
       for (let n; (n = walk.nextNode());) { const e = n.parentElement; if (!n.textContent.trim() || !e.offsetWidth || e.closest('#office-scene')) continue; const f = parseFloat(getComputedStyle(e).fontSize); if (f < 12) out.push(`font ${f}px: ${n.textContent.trim().slice(0, 20)}`); }
       return out;

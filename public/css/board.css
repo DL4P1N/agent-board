@@ -406,6 +406,8 @@ html[data-board-view="office"] .pagefoot { display: none; }
 .card .cm .pill { white-space: normal; max-width: 100%; }
 .card .cm .pc { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* a long name: one line */
 .card .ca button { max-width: 100%; white-space: normal; text-align: left; line-height: 1.2; padding-block: 2px; } /* narrow columns: a label wraps, never cut */
+.card .ob { padding: 0; border: 0; min-width: 0; min-height: 0; }
+.card:has(> .ob:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; } /* a screen reader focused the card's hidden Open button: ring the card */
 .card .ct .id { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .card .bn { font-size: var(--fs-meta); color: var(--bad); margin-top: var(--s2); white-space: pre-wrap; }
 .card .cm { color: var(--muted); font-size: var(--fs-meta); margin-top: var(--s3); display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; font-variant-numeric: tabular-nums; }

@@ -154,6 +154,21 @@ try {
   const r2 = await rowAt();
   check('an agent row is a disclosure: collapsed, then expanded with aria-controls on the details under it, then collapsed again (never aria-pressed)', r0.exp === 'false' && !r0.ctl && r1.exp === 'true' && r1.ctl === 'o-det' && r1.det && r2.exp === 'false' && !r2.ctl && !r2.det && !r0.pressed && !r1.pressed, JSON.stringify([r0, r1, r2]));
 
+  // A card's name is what it says (no "Press Enter to open" in it: that is its description), and it holds an Open button
+  // a screen reader's browse mode can list and click, out of the Tab order (the card stays the one Tab stop).
+  const cid = openCol[1];
+  const cardH = await page.$(`.card[data-id="${cid}"]`);
+  const ax = await page.accessibility.snapshot({ root: cardH, interestingOnly: false });
+  const ob = await page.evaluate((id) => { const b = document.querySelector(`.card[data-id="${id}"] > button.ob`); return b && { label: b.getAttribute('aria-label'), ti: b.tabIndex, w: b.getBoundingClientRect().width, title: taskById(id).title }; }, Number(cid));
+  check('a task card: its name has no instructions, "Press Enter to open" is its description', !!ax && /^#\d+ /.test(ax.name) && !/Press Enter/.test(ax.name) && ax.description === 'Press Enter to open', JSON.stringify(ax && { role: ax.role, name: ax.name, description: ax.description }));
+  check('a task card holds a hidden Open button named after it, out of the Tab order', !!ob && ob.label === `Open #${cid} ${ob.title}` && ob.ti === -1 && ob.w <= 1, JSON.stringify(ob));
+  await page.focus(`.card[data-id="${cid}"] > button.ob`);
+  const obRing = await page.evaluate((id) => getComputedStyle(document.querySelector(`.card[data-id="${id}"]`)).outlineStyle, cid);
+  await page.keyboard.press('Enter');
+  const obOpen = await until(page, (id) => $('task-dlg').open && document.getElementById('td-name').value === taskById(id).title, Number(cid));
+  check('the hidden Open button (focused as a screen reader would) rings its card and opens the task', obOpen && obRing !== 'none', obRing);
+  await page.keyboard.press('Escape'); await until(page, () => !$('task-dlg').open);
+
   // ---- Accessibility lows of the 2026-11-24 real-use review ----
   // A long title opens showing its start.
   const longT = await rest(board, 'dana', '/tasks', 'POST', { title: 'A very long task title that keeps going on and on about the voting widget and its leaderboard and the rate limit and the colours, until it ends HERE' });
