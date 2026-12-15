@@ -355,17 +355,18 @@ export class Board {
       // and the mention is stored under that agent's name. Unless an agent really is called "planner".
       const s = this.getSettings();
       const holder = { planner: s.planner, merger: s.integrator && s.integrator !== ANYONE ? s.integrator : '' };
-      const alias = {};
+      // A Map, not an object: "@constructor" or "@__proto__" would find Object.prototype's and store null or {}.
+      const alias = new Map();
       text = String(text).replace(/(^|[^\w@])@(planner|merger)(?![\w\-/]|\.\w)(?! \([\w.\-/]+\))/gi, (m, pre, role) => {
         role = role.toLowerCase();
         if (!holder[role] || known.has(role)) return m;
-        alias[role] = holder[role];
+        alias.set(role, holder[role]);
         return `${pre}@${role} (${holder[role]})`;
       });
       const mentions = [...new Set([...String(text).matchAll(/(?:^|[^\w@])@([A-Za-z0-9_][\w.\-/]*)/g)]
         .map((m) => normName(m[1]).replace(/[.\-/]+$/, ''))
         .filter((n) => !/^\d/.test(n) && (!n.includes('/') || known.has(agentRootOf(n))))
-        .map((n) => alias[n] || n))];
+        .map((n) => alias.get(n) || n))];
       // "@dana" reaches dana's agents too (dana-claude, dana-codex): people talk to a person, the agents do the work.
       if (mentions.length) {
         const byPerson = this.agentsByPerson();

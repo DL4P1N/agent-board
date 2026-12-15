@@ -28,6 +28,9 @@ const throwsWith = (fn, re) => { try { fn(); return false; } catch (e) { return 
   // Role names: agent-name characters only (the value is shown on every human's page), or "*" for the integrator.
   check('integrator with markup is refused', throwsWith(() => b.setSettings('dana', { integrator: '"><img src=x onerror=alert(1)>' }, { human: true }), /integrator/));
   check('planner with markup is refused', throwsWith(() => b.setSettings('dana', { planner: 'a b<c>' }, { human: true }), /planner/));
+  // Names that are Object.prototype keys are plain text: "@constructor @__proto__" stored mentions [null, {}].
+  const ev = b.emit({ author: 'mallory', kind: 'message', text: '@constructor @__proto__ @toString hello @bob' });
+  check('@constructor, @__proto__ and @toString are plain names in mentions (no null or {})', JSON.stringify(ev.data?.mentions) === JSON.stringify(['constructor', '__proto__', 'tostring', 'bob']), JSON.stringify(ev.data?.mentions));
   check('…and nothing was saved', b.getSettings().integrator === '' && b.getSettings().planner === '');
   b.setSettings('dana', { integrator: '*', planner: 'Ana-Claude.2' }, { human: true });
   check('"*" and an agent name are still fine', b.getSettings().integrator === '*' && b.getSettings().planner === 'ana-claude.2', JSON.stringify(b.getSettings()));
