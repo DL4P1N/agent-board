@@ -752,7 +752,7 @@ button.tbc:hover { background: var(--raised); border-color: var(--field-line); }
 .o-agent { display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: var(--ctl-sm); padding: 0 var(--s3); text-align: left; white-space: nowrap; font-weight: 400; font-size: var(--fs-sm);
   background: var(--raised); color: var(--ink); border: 2px solid transparent; }
 .o-agent:hover { background: var(--raised); border-color: var(--line-strong); }
-.o-agent[aria-pressed="true"] { border-color: var(--line-strong); box-shadow: inset 4px 0 0 hsl(var(--h, 0) 60% var(--dl)); }
+.o-agent[aria-expanded="true"] { border-color: var(--line-strong); box-shadow: inset 4px 0 0 hsl(var(--h, 0) 60% var(--dl)); }
 .o-agent .tdot { margin: 0; }
 .o-agent .o-an { position: relative; flex: 0 1 auto; min-width: 6ch; font-weight: 700; overflow: hidden; text-overflow: ellipsis; } /* relative: its hidden screen-reader words stay inside it, not past the page's edge */
 .o-agent.off .o-an { font-weight: 400; color: var(--muted); }
@@ -1027,11 +1027,11 @@ button.tochat { display: none; } /* phones only (below) */
 @media (forced-colors: active) {
   :focus-visible, button:is(:not([class]), [class="sm"]):focus-visible, .toast button:focus-visible { outline-color: Highlight; }
   .card, .o-panel, .qcard, .toast, .o-agent, .tbc, .pill, .chip { border: 1px solid CanvasText; }
-  /* Pressed: the tabs and the view switch are underlined (as their ink line in colour), other pressed controls ringed;
+  /* Pressed: the tabs and the view switch are underlined (as their ink line in colour), other pressed controls and an open agent row ringed;
      focus is the ring, so it still shows on a pressed control (a double ring on the ringed ones). */
   .tabs button[aria-pressed="true"] { text-decoration: underline 3px; text-underline-offset: 5px; }
-  :is(.o-agent, [aria-pressed]:not(.tabs button))[aria-pressed="true"], .ac li[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
-  :is(.o-agent, [aria-pressed]:not(.tabs button))[aria-pressed="true"]:focus-visible { outline: 5px double Highlight; outline-offset: -5px; }
+  .o-agent[aria-expanded="true"], [aria-pressed="true"]:not(.tabs button), .ac li[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  :is(.o-agent[aria-expanded="true"], [aria-pressed="true"]:not(.tabs button)):focus-visible { outline: 5px double Highlight; outline-offset: -5px; }
   .tdot, .sw, .tp-grid * { forced-color-adjust: none; } /* a tool dot and the theme swatches: the colour is the point */
 }
 

@@ -142,6 +142,18 @@ try {
   await sleep(800); await page.evaluate(() => document.getElementById('toasts').replaceChildren());
 
 
+  // ---- Roles and states of the 2026-12-15 accessibility review ----
+  // An agent row opens its details under it: it is expanded (and names the details it controls), not pressed.
+  const rowAt = () => page.evaluate(() => { const b = document.querySelector('[data-o-agent]'); const d = $('o-det'); return { name: b?.dataset.oAgent, exp: b?.getAttribute('aria-expanded'), ctl: b?.getAttribute('aria-controls'), pressed: b?.hasAttribute('aria-pressed'), det: !!d && b.closest('li').contains(d) }; });
+  const r0 = await rowAt();
+  await page.evaluate(() => document.querySelector('[data-o-agent]').click());
+  await until(page, () => document.querySelector('[data-o-agent]')?.getAttribute('aria-expanded') === 'true');
+  const r1 = await rowAt();
+  await page.evaluate(() => document.querySelector('[data-o-agent]').click());
+  await until(page, () => document.querySelector('[data-o-agent]')?.getAttribute('aria-expanded') === 'false');
+  const r2 = await rowAt();
+  check('an agent row is a disclosure: collapsed, then expanded with aria-controls on the details under it, then collapsed again (never aria-pressed)', r0.exp === 'false' && !r0.ctl && r1.exp === 'true' && r1.ctl === 'o-det' && r1.det && r2.exp === 'false' && !r2.ctl && !r2.det && !r0.pressed && !r1.pressed, JSON.stringify([r0, r1, r2]));
+
   // ---- Accessibility lows of the 2026-11-24 real-use review ----
   // A long title opens showing its start.
   const longT = await rest(board, 'dana', '/tasks', 'POST', { title: 'A very long task title that keeps going on and on about the voting widget and its leaderboard and the rate limit and the colours, until it ends HERE' });

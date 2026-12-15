@@ -150,10 +150,11 @@ function renderAgents(si, qOpen) {
     // The planner's tag only below 1600px, where the top bar has no Planner chip (CSS); who merges is the top bar's
     // Merges (or Roles) chip at every width.
     const roles = [a === planner && ['planner', 'Planner: writes the task list from the goal']].filter(Boolean);
+    // A picked row opens its details below (#o-det): expanded, not pressed, so a screen reader says content opened.
     const sel = ui.picked === a.name;
     const sr = `<span class="vh">, ${esc([a.client || 'agent', a.plan].filter(Boolean).join(' on '))}: ${capText(a)} tasks</span>`;
     const tip = `${capTip(a)}${a.model ? ` Model: ${a.model}.` : ''}${what ? `\n${what}` : ''}${boardView === 'office' ? (a.online ? '\nClick to show it in the room.' : '\nOffline: not in the room.') : ''}`;
-    return `<li data-person-row="${esc(p.name)}" ${hs(p.name)}><button type="button" class="o-agent${cls === 'off' ? ' off' : ''}" data-o-agent="${esc(a.name)}" data-fk="oa-${esc(a.name)}" aria-pressed="${sel}" title="${esc(tip)}">`
+    return `<li data-person-row="${esc(p.name)}" ${hs(p.name)}><button type="button" class="o-agent${cls === 'off' ? ' off' : ''}" data-o-agent="${esc(a.name)}" data-fk="oa-${esc(a.name)}" aria-expanded="${sel}"${sel ? ' aria-controls="o-det"' : ''} title="${esc(tip)}">`
       + `${toolDot(a)}<span class="o-an">${esc(a.name)}${sr}</span>${roles.map(([r, t]) => `<span class="o-rl" title="${t}">${r}</span>`).join('')}`
       + `<span class="o-tk${a.conflict ? ' bad' : ''}">${esc(what)}</span>${stWord ? `<span class="o-st ${cls}${badge ? ' bx' : ''}">${stWord}</span>` : ''}</button>`
       + (subs.length ? `<ul class="o-helpers" aria-label="${esc(a.name)}'s subagents">${subs.map((h) => `<li><button type="button" class="link o-hn" data-mention="${esc(h.full)}" title="Subagent of ${esc(a.name)}: works on one task.${h.model ? ` Model: ${esc(h.model)}.` : ''} Click to @mention ${esc(h.full)} in chat">${esc(h.name)}</button>${h.word ? `<span class="o-hs ${h.cls}">${h.word}</span>` : ''}<span class="o-tk">${h.t ? `#${h.t.id} ${esc(h.t.title)}` : h.doing && !saysNothing(h.doing) ? esc(h.doing) : ''}</span></li>`).join('')}</ul>` : '')
