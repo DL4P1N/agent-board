@@ -68,7 +68,9 @@ export async function startBoard({ env = {}, port: wantPort, token, prefix = 'ag
     board.out = ''; // what the server printed (the host's terminal), last 4000 characters
     child.stdout.on('data', (d) => { board.out = (board.out + d).slice(-4000); });
     onChild(child);
-    for (let i = 0; i < 150 && child.exitCode === null && child.signalCode === null; i++) {
+    // Up until its own /health answers or it exits (a port taken by something else makes it exit at once). On a busy
+    // machine a server has taken over 30 s to get as far as listening, so the limit is only there to end one that hangs.
+    for (const t0 = Date.now(); Date.now() - t0 < 90e3 && child.exitCode === null && child.signalCode === null;) {
       try { if ((await (await fetch(`${board.base}/health`, { signal: AbortSignal.timeout(2000) })).json()).pid === child.pid) return true; } catch {}
       await new Promise((r) => setTimeout(r, 100));
     }
