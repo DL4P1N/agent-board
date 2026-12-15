@@ -238,7 +238,9 @@ await page.evaluate((id) => {
 }, readmeId);
 await page.waitForSelector(`.card[data-id="${readmeId}"] .mvask [data-ask-to="bob"]`, { timeout: 5000 });
 check('WB-13 drag to In progress without an owner asks who it is for (task not moved yet)', (await rest('dana', '/state', 'GET')).tasks.find((t) => t.id === readmeId).status === 'open');
-await page.click(`.card[data-id="${readmeId}"] [data-ask-to="bob"]`);
+// On the button itself: the card is redrawn by live updates, so a click at its screen position can miss (the press
+// on one copy of the button, the release on the next: no click, and the card never moved).
+await domClick(`.card[data-id="${readmeId}"] [data-ask-to="bob"]`);
 await page.waitForFunction((id) => document.querySelector(`#col-in_progress .card[data-id="${id}"]`), { timeout: 5000 }, readmeId);
 const rd = (await rest('dana', '/state', 'GET')).tasks.find((t) => t.id === readmeId);
 check('WB-13 picking an agent moves it with that owner', rd.status === 'in_progress' && rd.assignee === 'bob', `${rd.status} ${rd.assignee}`);
