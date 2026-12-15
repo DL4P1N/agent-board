@@ -148,16 +148,24 @@ try {
   await page.evaluate(() => $('task-dlg').close()); await sleep(200);
 
   // ---- J10 / M9 / A4: Undo after a move ----
-  const undo = (how) => page.evaluate((h) => [...document.querySelectorAll('#toasts [data-undo]')].find(Boolean)?.[h](), how);
-  await page.click(`[data-move="${t3.id}"]`); await page.click(`[data-move-to="open"]`);
-  await until(page, () => !!document.querySelector('#toasts [data-undo]'));
+  // Move… then Open, clicked on the elements themselves: a click at a screen position can miss on a busy page (the live
+  // updates still arriving redraw the card between the press and the release, or a toast sits over the menu). A missed
+  // Open left the menu open, so the next Move… closed it again. Each step waits for what it does.
+  const moveToOpen = async () => {
+    await page.$eval(`[data-move="${t3.id}"]`, (b) => b.click());
+    await page.waitForSelector(`[data-move-to="open"][data-move-id="${t3.id}"]`, { timeout: 5000 });
+    await page.$eval(`[data-move-to="open"][data-move-id="${t3.id}"]`, (b) => b.click());
+    // The move's own toast (its Undo), once the server has the move.
+    return until(page, (id) => [...document.querySelectorAll('#toasts .toast:not(.out)')].some((t) => t.textContent.startsWith(`#${id} moved to Open`) && t.querySelector('[data-undo]')), t3.id, 10000);
+  };
+  const undo = (how) => page.evaluate((h, id) => [...document.querySelectorAll('#toasts .toast:not(.out)')].find((t) => t.textContent.startsWith(`#${id} moved to Open`))?.querySelector('[data-undo]')?.[h](), how, t3.id);
+  const moved1 = await moveToOpen();
   await undo('focus'); await undo('click'); // from the keyboard: focus was on the toast's button
-  await until(page, (id) => taskById(id)?.status === 'in_progress', t3.id);
+  const back = await until(page, (id) => taskById(id)?.status === 'in_progress', t3.id);
   await sleep(300);
-  check('M9 after Undo, focus is on the card it moved back', await page.evaluate((id) => document.activeElement?.closest?.('.card')?.dataset.id === String(id), t3.id), await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80)));
+  check('M9 after Undo, focus is on the card it moved back', moved1 && back && await page.evaluate((id) => document.activeElement?.closest?.('.card')?.dataset.id === String(id), t3.id), JSON.stringify({ moved: moved1, back, focus: await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80)) }));
   await sleep(600);
-  await page.click(`[data-move="${t3.id}"]`); await page.click(`[data-move-to="open"]`);
-  await until(page, () => !!document.querySelector('#toasts [data-undo]'));
+  check('(the second move to Open made, with its Undo toast)', await moveToOpen());
   await undo('focus');
   await sleep(9000);
   check('A4 an Undo toast stays while it has focus (past its 8 seconds)', !!(await page.evaluate(() => !!document.querySelector('#toasts [data-undo]'))));
