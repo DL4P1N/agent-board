@@ -89,6 +89,13 @@ const kept = await page.$eval(ta, (e) => [e.value, document.activeElement === e]
 check('half-typed answer + focus survive SSE re-render', kept[0] === 'Use the hackathon org' && kept[1], JSON.stringify(kept));
 await page.type(ta, ' project, client id is in 1Password');
 // Every frame while it goes: the fading copies in the questions box, and the height of Needs attention's body.
+// And its height part-way, whatever the frame rate: when its glide starts it is set to its middle, the height read, then
+// put back (a busy machine can draw only a frame or two of the motion, none of them part-way).
+await page.evaluate(() => {
+  const body = document.getElementById('o-left-b'), own = body.animate;
+  body.animate = function (...a) { const g = own.apply(this, a); if (g.id === 'glide' && window.__qf.mid == null) { const was = g.currentTime; g.currentTime = g.effect.getComputedTiming().activeDuration / 2; window.__qf.mid = Math.round(body.getBoundingClientRect().height); window.__qf.hs.push(window.__qf.mid); g.currentTime = was; } return g; };
+  setTimeout(() => { delete body.animate; }, 2500);
+});
 await page.evaluate(() => { const q = (window.__qf = { leaving: 0, hs: [] }); const t0 = performance.now(); const loop = () => { q.leaving = Math.max(q.leaving, document.querySelectorAll('#questions > .leaving').length); q.hs.push(Math.round(document.getElementById('o-left-b').getBoundingClientRect().height)); if (performance.now() - t0 < 2500) requestAnimationFrame(loop); }; loop(); });
 await page.keyboard.press('Enter');
 await page.waitForFunction(() => document.querySelectorAll('.qcard:not(.leaving)').length === 1, { timeout: 5000 });
