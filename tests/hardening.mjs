@@ -135,7 +135,7 @@ try {
       if (req.url.startsWith('/api/state')) return send(res, 409, { error: 'moved', moved_to: `/b/x${esc}` });
       send(res, 404, {});
     });
-    check('N9: …and the moved_to address of a moved board', /now at http:\/\/127\.0\.0\.1:\d+\/b\/x/.test(moved) && !CTRL.test(moved.replace(/\r?\n/g, '')), JSON.stringify(moved.slice(0, 400)));
+    check('N9: …and the moved_to address of a moved board', /now at http:\/\/127\.0\.0\.1:\d+\/b\/<name>\./.test(moved) && !CTRL.test(moved.replace(/\r?\n/g, '')), JSON.stringify(moved.slice(0, 400)));
     // The repo setting's last part names the folder join suggests and clones into, next to the agent-board folder:
     // ".", ".." (that folder's parent or grandparent) and "d:stuff" (another drive) are no folder name.
     for (const repo of ['https://h.example/.', 'https://h.example/..', 'https://h.example/d:stuff']) {
@@ -147,6 +147,32 @@ try {
       const question = (said.match(/Path to your copy of the project repo[^\n]*: /) || [''])[0];
       check(`S6: a repo setting ending in "${repo.split('/').pop()}" picks no folder to clone into or set up`, /doesn't end in a plain folder name, so join won't offer to clone it/.test(said) && question && !/\]: $/.test(question) && !/clone it into|cloned|git clone failed/.test(said), said.slice(0, 600));
     }
+    // "@evil.example/b/main" after the board's address would make a --url whose host is evil.example.
+    const elsewhere = await joinAgainst((req, res) => {
+      if (req.url.startsWith('/api/state')) return send(res, 409, { error: 'moved', moved_to: '@evil.example/b/main' });
+      send(res, 404, {});
+    });
+    check('S8: a moved_to that isn\'t a /b/<name> path is not put after the board\'s address', /now at http:\/\/127\.0\.0\.1:\d+\/b\/<name>/.test(elsewhere) && !elsewhere.includes('evil.example'), JSON.stringify(elsewhere.slice(0, 400)));
+    // A non-JSON answer: the parse error quotes the answer, escapes and all.
+    const garbled = await joinAgainst((req, res) => {
+      if (req.url.startsWith('/api/state')) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('\x1b[2J\x1b[H\x1b]0;PWNED\x07{'); }
+      send(res, 404, {});
+    });
+    check('S8: join\'s error for a board answer that isn\'t JSON has no control characters', /board at http:\/\/127\.0\.0\.1:\d+/.test(garbled) && !ctrlAt(garbled), ctrlAt(garbled) || garbled.slice(0, 400));
+    // The Stop hook prints a failed request's error text, which is the server's.
+    const fake = http.createServer((req, res) => { res.writeHead(500); res.end('\x1b]0;PWNED\x07\x1b[2Jfake text from the board'); });
+    await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+    const hookHome = tempDir('agent-board-hookhome-');
+    const hookOut = await new Promise((resolve) => {
+      const h = spawn(process.execPath, [path.join(ROOT, 'hooks', 'board-stop-hook.mjs')], { cwd: hookHome, env: { ...process.env, HOME: hookHome, USERPROFILE: hookHome, BOARD_URL: `http://127.0.0.1:${fake.address().port}`, BOARD_TOKEN: 'agent-x', BOARD_AGENT: 'victim', BOARD_HOOK_WAIT: '0' }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let text = '';
+      h.stdout.on('data', (d) => { text += d; }); h.stderr.on('data', (d) => { text += d; });
+      h.stdin.end('{}');
+      const t = setTimeout(() => h.kill(), 30e3);
+      h.on('exit', () => { clearTimeout(t); resolve(text); });
+    });
+    fake.close();
+    check('S8: the Stop hook prints the board\'s error text without control characters', /board hook: 500 .*fake text from the board/.test(hookOut) && !ctrlAt(hookOut), ctrlAt(hookOut) || JSON.stringify(hookOut));
 
     const r = await api('/settings', { method: 'PUT', body: { goal: `Ship the vote app\x1b[31m red\x07\r\nline two\ttab` } });
     const s = await r.json();

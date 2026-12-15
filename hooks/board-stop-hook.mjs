@@ -118,7 +118,8 @@ async function main() {
   const laptop = /^[a-z0-9]{8,16}$/.test(cfg.laptop_id || '') ? { 'X-Laptop': cfg.laptop_id } : {};
   const get = async (p) => {
     const r = await fetch(url + p, { headers: { Authorization: `Bearer ${token}`, 'X-Agent': agent, ...laptop }, signal: AbortSignal.timeout((wait + 15) * 1000) });
-    if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+    // The server's text, at most 300 characters of it: printed below, where its control characters are dropped.
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
     return r.json();
   };
 
@@ -291,7 +292,8 @@ async function nudgeIfWork({ get, agent, state }) {
 try {
   await main();
 } catch (e) {
-  process.stderr.write(`board hook: ${e.message}\n`); // allow the stop
+  // The message can hold the board's own text (an error page): on one line, without terminal escapes.
+  process.stderr.write(`board hook: ${plain(e.message).replace(/\s+/g, ' ').trim()}\n`); // allow the stop
 }
 process.exitCode = 0;
 // Keep-alive sockets can hold the process open; leave 1.5s later if they do (they're idle by then, see the top).

@@ -35,6 +35,7 @@ import { onPath, runSync } from './lib/run.mjs';
 import { parseJsonc, isPlainJson } from './lib/jsonc.mjs';
 import { agentTokenFor, writeTokenFile } from '../src/tokens.js';
 import { isRepoUrl, printable } from '../src/repo-url.js';
+import { movedTo } from './lib/http.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEMPLATES = path.join(ROOT, 'templates');
@@ -113,7 +114,7 @@ try {
   const r = await fetch(`${url}/api/state`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
   if (r.status === 401) fail('The board rejected the token: the token changed (the host rotated it, or started a fresh board). Ask the host for the new join command (web board → Setup → step 1) and run it.');
   // 409: this is the plain address, and the board behind the token moved to its own /b/<name> address.
-  if (r.status === 409) { const m = await r.json().catch(() => ({})); const to = printable(m.moved_to).slice(0, 200) || '/b/<name>'; fail(`This join command uses the plain board address, but that board is now at ${url}${to}. Copy the new join command from the web board (or use --url ${url}${to}).`); }
+  if (r.status === 409) { const m = await r.json().catch(() => ({})); const to = movedTo(m) || '/b/<name>'; fail(`This join command uses the plain board address, but that board is now at ${url}${to}. Copy the new join command from the web board (or use --url ${url}${to}).`); }
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   boardState = await r.json();
   // Everything the board says is printed without control characters (a hostile board, or a goal an agent set, could
@@ -125,7 +126,8 @@ try {
   const why = `${e.cause?.code || ''} ${e.cause?.message || ''} ${e.message}`;
   const httpOnly = url.startsWith('https://') && /WRONG_VERSION_NUMBER|wrong version number|EPROTO/i.test(why);
   if (httpOnly) bad(`This board uses http, not https. Try:  --url ${url.replace(/^https:/, 'http:')}`);
-  else bad(`Can't reach the board at ${url} (${e.cause?.code || e.message}).`);
+  // The error can quote the server's answer (a JSON parse error does): printed without control characters.
+  else bad(`Can't reach the board at ${url} (${printable(e.cause?.code || e.message).slice(0, 200)}).`);
   if (!args.offline) {
     if (!httpOnly) console.error('  Check the address. Is the host\'s npm start window still open? Same wifi (or Tailscale)? Then run this again.');
     console.error('  Nothing was set up. To set up anyway, add --offline.');

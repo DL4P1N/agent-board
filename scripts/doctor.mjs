@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { onPath, runSync } from './lib/run.mjs';
 import { parseJsonc } from './lib/jsonc.mjs';
 import { printable } from '../src/repo-url.js';
+import { movedTo } from './lib/http.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // What join set up on this laptop: ~/.agent-board.json. Laptops that joined before the rename to Agent Board
@@ -82,7 +83,7 @@ export async function runDoctor({ header = true } = {}) {
       // What the board says is printed without control characters (no terminal escapes from a hostile board).
       if (health && typeof health === 'object' && health.version) health.version = printable(health.version).slice(0, 40);
     } catch (e) {
-      bad(`can't reach the board at ${url} (${e.cause?.code || e.message})`,
+      bad(`can't reach the board at ${url} (${printable(e.cause?.code || e.message).slice(0, 200)})`,
         'Is the host\'s `npm start` window still open? Same wifi (or both on Tailscale)? On the host, allow Node through the firewall.');
       return b;
     }
@@ -99,7 +100,7 @@ export async function runDoctor({ header = true } = {}) {
     }
     if (st?.status === 409) {
       const m = await st.json().catch(() => ({}));
-      const to = printable(m.moved_to).slice(0, 200) || '/b/<name>';
+      const to = movedTo(m) || '/b/<name>';
       bad(`Your tools point at the plain board address, but that board is now at ${url}${to}.`, `Re-run join with the new command from the web board (--url ${url}${to}).`);
       return b;
     }
