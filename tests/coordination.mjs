@@ -524,6 +524,41 @@ const next = (b, who) => b.nextAction(who).next_action;
 
 for (const b of boards) b.close();
 
+// ================= Review 3 U1: a blocked task whose owner left =================
+{
+  const b = fresh();
+  join(b, 'ana'); join(b, 'bo'); join(b, 'cy');
+  const t = b.createTask('dana', { title: 'Schema', size: 'S' }, { human: true });
+  const dep = b.createTask('dana', { title: 'Seed data', size: 'S', depends_on: [t.id] }, { human: true });
+  b.claimTask('bo', t.id); b.updateTask('bo', t.id, { status: 'in_progress' });
+  b.ask('bo', { question: 'SQLite or Postgres?', task_id: t.id });
+  b.updateTask('bo', t.id, { status: 'blocked', note: 'waiting for the DB decision' });
+  // Blocked a few minutes ago, owner online: not anyone else's to take.
+  check('U1: a blocked task whose owner is online is not offered for takeover', !next(b, 'cy').includes('Stuck tasks'), next(b, 'cy'));
+  check('U1: …and its release by another agent is refused', /assigned to bo/.test(refusal(() => b.releaseTask('cy', t.id, 'owner offline'))));
+  // bo leaves: offline, and no update on the task for 15+ min (the stale takeover's thresholds).
+  b.db.prepare("UPDATE presence_v2 SET last_seen = ? WHERE name = 'bo'").run(Date.now() - 20 * 60e3);
+  b.db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(Date.now() - 20 * 60e3, t.id);
+  const n = next(b, 'cy');
+  check('U1: once its owner is offline 15+ min, next_action offers the blocked task, saying to read why first', /Stuck tasks whose owner went offline/.test(n) && n.includes(`#${t.id}`) && /blocked: read why/.test(n), n);
+  check('U1: /api/state marks it as takeable (takeover: true)', b.stateTasks().find((x) => x.id === t.id).takeover === true, JSON.stringify(b.stateTasks().find((x) => x.id === t.id)));
+  const rel = refusal(() => b.releaseTask('cy', t.id, 'owner offline'));
+  check('U1: …and another agent may release it and claim it', !rel && b.getTask(t.id).status === 'open' && !refusal(() => b.claimTask('cy', t.id)) && b.getTask(t.id).assignee === 'cy', rel);
+  check('U1: …so the task waiting on it can follow', b.getTask(dep.id).depends_on.includes(t.id));
+
+  // Out of usage: at once, like a claimed or in-progress task.
+  const u = b.createTask('dana', { title: 'Search', size: 'S' }, { human: true });
+  b.claimTask('ana', u.id); b.updateTask('ana', u.id, { status: 'blocked', note: 'need the API key' });
+  b.setAgent('dana', 'ana', { limited: true });
+  check('U1: a blocked task whose owner is out of usage is offered at once', /usage limit/.test(next(b, 'bo')) && next(b, 'bo').includes(`#${u.id}`), next(b, 'bo'));
+
+  // A human clearing the owner of a blocked task puts it back to Open (a blocked task with nobody on it was stuck).
+  const h = b.createTask('dana', { title: 'Docs', size: 'S' }, { human: true });
+  join(b, 'dee'); b.claimTask('dee', h.id); b.updateTask('dee', h.id, { status: 'blocked', note: 'waiting' });
+  const cleared = b.updateTask('dana', h.id, { assignee: '' }, { human: true });
+  check('U1: a human taking the owner off a blocked task moves it to Open', cleared.status === 'open' && !cleared.assignee, JSON.stringify(cleared));
+}
+
 // ================= HTTP: event roles, names across roles, the Stop hook (M2a, M2b) =================
 const board = await startBoard();
 const AGENT_TOKEN = agentTokenFor(board.token);

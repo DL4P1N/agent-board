@@ -3,7 +3,7 @@
 
 import './actions.js';
 import { $, HINT, HOLDING, LABEL, me, state, STATUSES } from './state.js';
-import { ago, esc, fmt, isStale, ownerOffline, patch, refreshTimes, taskById, toast, who } from './helpers.js';
+import { ago, esc, fmt, isStale, ownerLeft, ownerOffline, patch, refreshTimes, taskById, toast, who } from './helpers.js';
 import { api, load, scheduleReload } from './data.js';
 import { agentInfo, agentLimited, agentState, capText, claimHold, limitText, openQuestions, timeNow } from './derived.js';
 import { render } from './render.js';
@@ -155,6 +155,7 @@ function renderDialogLive() {
     `<span>created by ${who(t.created_by)} ${ago(t.created_at)}</span>`,
     `<span>updated ${ago(t.updated_at)}</span>`,
     isStale(t) ? `<span class="pill flag">stale: no update for 15+ min${t.assignee && ownerOffline(t) ? ` · owner offline — ${takeNote(t)}` : ''}</span>` : '',
+    ownerLeft(t) && !agentLimited(t.assignee) ? `<span class="pill flag">no update for 15+ min · owner offline — ${takeNote(t)}</span>` : '',
   ].join(''));
   patch($('td-deps-hint'), deps.length ? `Depends on ${deps.join(', ')}. Dependencies are fixed after creation.` : ''); $('td-deps-hint').classList.remove('vh');
   const h = $('td-history'); const before = h._html;

@@ -5,7 +5,7 @@ import './agents.js';
 import { $, COL_DESC, COL_EMPTY, COL_SHOWN, COLS, DONE_SHOWN, FROZEN_DESC, HOLDING, LABEL, me, PAST_DESC, SIZE_TIP, state,
   STATUSES, store, ui } from './state.js';
 import { agentRoot, ago, canMove, cardRects, esc, fmt, fullTime, hs, isHttps, isStale, isWebUrl, moveCards, nameTag,
-  noteMove, ownerOffline, patch, plural, prLabel, root, short, taskById, timeEl, toast, when } from './helpers.js';
+  noteMove, ownerLeft, ownerOffline, patch, plural, prLabel, root, short, taskById, timeEl, toast, when } from './helpers.js';
 import { act, api, scheduleReload } from './data.js';
 import { agentInfo, agentLimited, approvalWait, claimHold, clientOf, colOf, filterRoot, inPass, people, questionFor, setupShown, taskVisible,
   timeNow } from './derived.js';
@@ -141,7 +141,9 @@ function card(t) {
   const size = ['S', 'L'].includes(t.size) ? t.size : 'M';
   // Reserved: shown until the reserved agent itself holds it.
   const rsv = t.reserved_for && t.status !== 'done' && agentRoot(t.assignee) !== agentRoot(t.reserved_for);
-  const off = stale && ownerOffline(t);
+  // A blocked task whose owner left (offline, 15+ min without an update) can be taken over like a stale one.
+  const left = ownerLeft(t);
+  const off = (stale && ownerOffline(t)) || left;
   const prop = t.status === 'proposed';
   const outU = !!t.assignee && HOLDING.includes(t.status) && agentLimited(t.assignee);
   const pr = prInfo(t);
@@ -155,7 +157,7 @@ function card(t) {
   // The card's name is what it says; how to open it is its description (#card-hint), not part of the name. An article
   // isn't something a screen reader offers to activate, so the card also holds a hidden Open button (out of the Tab
   // order: the card is the Tab stop, Enter on it opens it) that browse mode lists and clicks.
-  const aria = `#${t.id} ${t.title}. ${LABEL[t.status]}${prop ? ` by ${t.created_by}, waiting for approval` : ''}, ${t.assignee ? 'assigned to ' + t.assignee : 'unassigned'}, ${prio}${waiting.length ? `, waits on ${waiting.map((d) => '#' + d.id).join(' and ')}` : ''}${size !== 'M' ? `, size ${size}` : ''}${rsv ? `, reserved for ${t.reserved_for}` : ''}${pr ? `, pull request${pr.text ? ': ' + pr.text : ''}` : ''}${merging ? `, being merged by ${t.reviewer}` : ''}${stale ? `, stale: no update for 15+ minutes${off ? `, owner offline: ${takeNote}` : ''}` : ''}${outU ? `, owner out of usage: ${takeNote}` : ''}${q ? ', question waiting' : ''}${note ? `, blocked: ${note}` : ''}${held ? (tm.past ? ', not claimed: the demo time has passed' : ', on hold for the feature freeze') : ''}`;
+  const aria = `#${t.id} ${t.title}. ${LABEL[t.status]}${prop ? ` by ${t.created_by}, waiting for approval` : ''}, ${t.assignee ? 'assigned to ' + t.assignee : 'unassigned'}, ${prio}${waiting.length ? `, waits on ${waiting.map((d) => '#' + d.id).join(' and ')}` : ''}${size !== 'M' ? `, size ${size}` : ''}${rsv ? `, reserved for ${t.reserved_for}` : ''}${pr ? `, pull request${pr.text ? ': ' + pr.text : ''}` : ''}${merging ? `, being merged by ${t.reviewer}` : ''}${stale ? `, stale: no update for 15+ minutes${off ? `, owner offline: ${takeNote}` : ''}` : ''}${left && !outU ? `, owner offline: ${takeNote}` : ''}${outU ? `, owner out of usage: ${takeNote}` : ''}${q ? ', question waiting' : ''}${note ? `, blocked: ${note}` : ''}${held ? (tm.past ? ', not claimed: the demo time has passed' : ', on hold for the feature freeze') : ''}`;
   const menu = ui.moveMenu === t.id ? `<div class="mvmenu" role="group" aria-label="Move #${t.id} to"><span class="ml">Move to:</span>${COLS.filter((s) => s !== t.status).map((s) => `<button type="button" class="ghost" data-move-to="${s}" data-move-id="${t.id}" data-fk="mt-${t.id}-${s}">${LABEL[s]}</button>`).join('')}</div>` : '';
   const ask = moveAskHtml(t);
   const rej = ui.rejecting === t.id;
@@ -180,7 +182,7 @@ function card(t) {
       ${stale ? `<span class="pill flag" title="Stale: no update for 15+ minutes. The agent may be stuck: ping it, or release the task back to Open.${off ? (hold ? ` Its owner is offline, but nobody can take it over (${hold}).` : ' Its owner is offline, so other agents may take it over.') : ''}">stale</span>` : ''}
       <span class="cx" title="Last update ${esc(fullTime(t.updated_at))}">${ago(t.updated_at)}</span>
       <button type="button" class="mv" data-move="${t.id}" data-fk="mv-${t.id}" aria-expanded="${ui.moveMenu === t.id}" aria-label="Move #${t.id} to another column" title="Change status">Move…</button></div>
-    ${q || stale || outU || prop ? `<div class="ca">${propActs}${q ? `<button type="button" class="qb" data-go-q="${q.id}" data-fk="cq-${t.id}" title="${esc(short(q.question, 120))}">question waiting</button>` : ''}${outU ? `<span class="own off">owner out of usage — ${takeNote}</span>` : stale && t.assignee ? `<span class="own${off ? ' off' : ''}">${off ? `owner offline — ${takeNote}` : `${esc(agentRoot(t.assignee))} is still online: ping it first`}</span>` : ''}${stale || outU ? `<button type="button" class="ghost" data-release="${t.id}" data-fk="rel-${t.id}">Release to Open</button>${t.assignee && !outU ? (pingedAt(t) ? `<span class="muted t-meta" title="You can ping again 10 minutes after the last ping">pinged ${ago(pingedAt(t))}</span>` : `<button type="button" class="ghost" data-ping="${t.id}" data-fk="ping-${t.id}" title="Post a message asking ${esc(t.assignee)} whether it's still on it">Ping @${esc(agentRoot(t.assignee))}</button>`) : ''}` : ''}</div>` : ''}
+    ${q || stale || left || outU || prop ? `<div class="ca">${propActs}${q ? `<button type="button" class="qb" data-go-q="${q.id}" data-fk="cq-${t.id}" title="${esc(short(q.question, 120))}">question waiting</button>` : ''}${outU ? `<span class="own off">owner out of usage — ${takeNote}</span>` : (stale || left) && t.assignee ? `<span class="own${off ? ' off' : ''}">${off ? `owner offline — ${takeNote}` : `${esc(agentRoot(t.assignee))} is still online: ping it first`}</span>` : ''}${stale || left || outU ? `<button type="button" class="ghost" data-release="${t.id}" data-fk="rel-${t.id}">Release to Open</button>${t.assignee && !outU ? (pingedAt(t) ? `<span class="muted t-meta" title="You can ping again 10 minutes after the last ping">pinged ${ago(pingedAt(t))}</span>` : `<button type="button" class="ghost" data-ping="${t.id}" data-fk="ping-${t.id}" title="Post a message asking ${esc(t.assignee)} whether it's still on it">Ping @${esc(agentRoot(t.assignee))}</button>`) : ''}` : ''}</div>` : ''}
     ${menu}${ask}</article>`;
 }
 function doneOpen() {
@@ -260,7 +262,7 @@ function renderBoardNow() {
       // Long columns: the first COL_SHOWN, plus any card that needs a human (proposed, stale, question, open menu), and
       // the card focus is going to (ui.landId: moved, Undo, back from its dialog).
       const all = (ui.showCols ||= new Set()).has(s);
-      const keep = (t, i) => all || i < COL_SHOWN || t.status === 'proposed' || isStale(t) || ui.moveMenu === t.id || ui.moveAsk?.id === t.id || t.id === ui.landId || !!questionFor(t.id);
+      const keep = (t, i) => all || i < COL_SHOWN || t.status === 'proposed' || isStale(t) || ownerLeft(t) || ui.moveMenu === t.id || ui.moveAsk?.id === t.id || t.id === ui.landId || !!questionFor(t.id);
       const shown = items.filter(keep);
       more = `<button class="ghost more" data-show-col="${s}" data-fk="more-${s}">${all ? 'Show fewer' : `Show ${items.length - shown.length} more`}</button>`;
       items = shown;

@@ -76,6 +76,9 @@ const setText = (el, s) => { s = String(s ?? ''); if (el && el.textContent !== s
 const isStale = (t) => ['claimed', 'in_progress'].includes(t.status) && (typeof t.stale === 'boolean' ? t.stale : Date.now() - t.updated_at > STALE_MS);
 // The agent (laptop session) behind a task's owner is offline: other agents may take a stale task over.
 const ownerOffline = (t) => { const n = agentRoot(t.assignee); if (!n) return false; const p = (state.presence || []).find((x) => x.kind === 'agent' && x.name === n); return !p || !p.online; };
+// A blocked task (never stale: it waits by design) whose owner went offline with no update on it for 15+ minutes: other
+// agents may take it over, as the server allows (Board.ownerAway).
+const ownerLeft = (t) => t.status === 'blocked' && !!t.assignee && Date.now() - t.updated_at > STALE_MS && ownerOffline(t);
 const taskById = (id) => state.tasks.find((t) => t.id === id);
 const BROADCAST = ['all', 'everyone', 'humans', 'here'];
 // Only a direct @<my name> / @<my person> counts as a mention of me (it's counted and badged).
@@ -425,5 +428,5 @@ function refocusAfter(dlg, back) {
 
 export { agentRoot, ago, announce, canMove, cardRects, clock, cmdBox, dropDrafts, easeHeight, esc, fmt, focusMark, fullTime, glide, hasDraft, hs, hue,
   instantly, isHttps, isMe, isStale, isWebUrl, knownPeople, leave, mentionsLite, mentionsMe, motion, moveCards, nameHash,
-  nameTag, noteMove, ownerOffline, patch, plural, prLabel, refocusAfter, refreshTimes, reveal, root, setText, short, snapCards, stashDrafts, taskById, timeEl,
+  nameTag, noteMove, ownerLeft, ownerOffline, patch, plural, prLabel, refocusAfter, refreshTimes, reveal, root, setText, short, snapCards, stashDrafts, taskById, timeEl,
   toast, when, who, youTag };

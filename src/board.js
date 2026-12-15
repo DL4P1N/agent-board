@@ -725,7 +725,7 @@ export class Board {
     return this.listTasks().map((t) => {
       const extra = t.status === 'review' ? this.reviewState(t) : {};
       if (time.frozen && ['open', 'proposed'].includes(t.status)) { const note = this.freezeNote(t); if (note) extra.freeze_note = note; }
-      if (['claimed', 'in_progress', 'blocked'].includes(t.status) && t.assignee && ((t.stale && !this.isOnline(t.assignee)) || this.isLimited(t.assignee))) extra.takeover = !this.claimGate(t);
+      if (this.ownerAway(t)) extra.takeover = !this.claimGate(t);
       return { ...t, ...extra };
     });
   }
@@ -866,18 +866,18 @@ export class Board {
     const ownIntegrator = owner && !!s.integrator && s.integrator !== ANYONE && sameTeam(author, s.integrator);
     const canMerge = (!!s.integrator && s.integrator !== ANYONE && sameTeam(author, s.integrator) && !owner) || (!!task.reviewer && sameTeam(author, task.reviewer));
     // A human changing only the owner moves the task too: handing an open task to an agent claims it for them
-    // (with the same checks as a move to claimed, force included), and taking the owner off an active task
-    // puts it back to open (its locks freed).
+    // (with the same checks as a move to claimed, force included), and taking the owner off an active or blocked
+    // task puts it back to open (its locks freed): a blocked task with nobody on it could never be claimed again.
     const moveTo = status ?? (!human || assignee === undefined ? undefined
       : assignee ? (task.status === 'open' ? 'claimed' : undefined)
-        : (['claimed', 'in_progress'].includes(task.status) ? 'open' : undefined));
+        : (['claimed', 'in_progress', 'blocked'].includes(task.status) ? 'open' : undefined));
     const refusal = updateRefusal({
       id, task, status: moveTo, branch, assignee, reserved_for, size, pr_url, force, human, owner, canMerge, ownIntegrator,
       isPlanner: !!s.planner && sameTeam(author, s.planner), integrator: s.integrator, anyone: s.integrator === ANYONE, frozen: timeInfo(s).frozen,
       capacity: () => this.capacity(author),
       waitingOn: () => task.depends_on.filter((d) => { const x = this.getTask(d); return x && x.status !== 'done'; }),
       othersOnline: () => this.onlineAgents().some((n) => !sameTeam(n, author)),
-      ownerAway: () => (task.stale && !this.isOnline(task.assignee)) || (task.assignee && this.isLimited(task.assignee)),
+      ownerAway: () => this.ownerAway(task),
     });
     if (refusal) throw new Error(refusal);
     // Taking someone's task over (back to open while its owner is away) only helps if it can be claimed again: after
@@ -1549,6 +1549,19 @@ export class Board {
   // Online and able to work.
   isAvailable(name) { return this.isOnline(name) && !this.isLimited(name); }
 
+  // No word from the task's owner on it for 15+ min: a stale task, or a blocked one (a blocked task waits by design, so
+  // it is never flagged stale, but its owner may have left while it waited).
+  ownerSilent(t) {
+    return !!t?.assignee && (t.stale || (t.status === 'blocked' && Date.now() - t.updated_at > STALE_MS));
+  }
+
+  // May another agent take this task over (release it to Open, then claim it)? Its owner went away: silent on it for
+  // 15+ min and offline, or out of usage. Claimed, in-progress and blocked tasks alike.
+  ownerAway(t) {
+    if (!t?.assignee || !['claimed', 'in_progress', 'blocked'].includes(t.status)) return false;
+    return this.isLimited(t.assignee) || (this.ownerSilent(t) && !this.isOnline(t.assignee));
+  }
+
   // Started agents that are online and not out of usage.
   onlineAgents() {
     return this.db.prepare("SELECT name FROM presence_v2 WHERE kind = 'agent' AND started_at IS NOT NULL").all().map((r) => r.name).filter((n) => this.isAvailable(n));
@@ -2051,12 +2064,15 @@ export class Board {
       }
       // Taking over is a claim: during the freeze only started work can be (see freezeAllows), after the demo time nothing.
       const takeable = (t) => !time.past && (!time.frozen || this.freezeAllows(t));
-      const orphaned = stale.filter((t) => !this.isOnline(t.assignee));
-      const outOfUsage = tasks.filter((t) => ['claimed', 'in_progress', 'blocked'].includes(t.status) && t.assignee && !sameTeam(agent, t.assignee) && this.isLimited(t.assignee) && !orphaned.includes(t)).filter(takeable);
+      const away = tasks.filter((t) => !sameTeam(agent, t.assignee) && this.ownerAway(t));
+      const orphaned = away.filter((t) => this.ownerSilent(t) && !this.isOnline(t.assignee));
+      const outOfUsage = away.filter((t) => !orphaned.includes(t)).filter(takeable);
       const slow = stale.filter((t) => this.isOnline(t.assignee) && !this.isLimited(t.assignee));
       const orphanedNow = orphaned.filter(takeable);
-      if (orphanedNow.length) steps.push(`Stuck tasks whose owner went offline: ${orphanedNow.map((t) => `#${t.id} ${quoted(t.title)} (${t.assignee})`).join('; ')}. If you have room, release_task one with a note ("owner offline") and claim it.`);
-      if (outOfUsage.length) steps.push(`Tasks held by agents that hit their usage limit: ${outOfUsage.map((t) => `#${t.id} ${quoted(t.title)} (${t.assignee})`).join('; ')}. If you have room, release_task one with a note ("owner out of usage") and claim it; read its notes and branch first.`);
+      // A blocked one waited on something: whoever takes it reads why first.
+      const owned = (t) => `#${t.id} ${quoted(t.title)} (${t.assignee}${t.status === 'blocked' ? ', blocked: read why in its notes first' : ''})`;
+      if (orphanedNow.length) steps.push(`Stuck tasks whose owner went offline: ${orphanedNow.map(owned).join('; ')}. If you have room, release_task one with a note ("owner offline") and claim it.`);
+      if (outOfUsage.length) steps.push(`Tasks held by agents that hit their usage limit: ${outOfUsage.map(owned).join('; ')}. If you have room, release_task one with a note ("owner out of usage") and claim it; read its notes and branch first.`);
       if ((orphanedNow.length || outOfUsage.length) && cap.active < cap.slots) act('stuck tasks you can take over');
       if (slow.length) steps.push(`No progress for 15+ min on ${slow.map((t) => `#${t.id} (@${t.assignee})`).join(', ')}. If they need help, post to them; don't take their task.`);
     }

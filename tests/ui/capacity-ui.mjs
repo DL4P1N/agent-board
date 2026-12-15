@@ -181,6 +181,18 @@ try {
   check('dialog meta: stale + owner offline', /owner offline/.test(await txt('#td-meta')), await txt('#td-meta'));
   await page.keyboard.press('Escape');
   await sleep(200);
+  // A blocked task waits by design (never stale), but once its owner is offline with no update for 15+ min it can be
+  // taken over like a stale one (review 3 U1): the same note and Release control.
+  await human(`/tasks/${T[2].id}`, 'PATCH', { status: 'blocked' });
+  await ageTask(board, T[2].id, 20);
+  await setLastSeen('cy', 30);
+  await human('/messages', 'POST', { text: 'checking on blocked tasks' }); await page.evaluate(() => load());
+  await page.waitForFunction((id) => /owner offline/.test(document.querySelector(`.card[data-id="${id}"]`)?.innerText || '') && document.querySelector(`.card[data-id="${id}"]`).closest('#col-blocked'), { timeout: 5000 }, T[2].id).catch(() => {});
+  const lost = await cardTxt(T[2].id);
+  check('U1: a blocked card whose owner left shows Release + owner offline, not stale', /Release to Open/.test(lost) && /owner offline — agents may take it over/.test(lost) && !(await page.$eval(`.card[data-id="${T[2].id}"]`, (c) => c.classList.contains('stale'))), lost);
+  await human(`/tasks/${T[2].id}`, 'PATCH', { status: 'in_progress' });
+  await ageTask(board, T[2].id, 20);
+  await setLastSeen('cy', 30);
 
   // ---- 6. freeze mentions priority-1 bug fixes ----
   await human('/settings', 'PUT', { deadline: Date.now() + 30 * 60e3, freeze_minutes: 60 });

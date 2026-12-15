@@ -288,7 +288,7 @@ export function buildMcpServer(board, baseAgent, { tokenCurrent = () => true } =
     'release_task',
     {
       title: 'Release task',
-      description: 'Give a task back to the open pool (you can\'t finish it, it should be split, or you hit your plan\'s usage limit). Releases its locks. You may also release someone else\'s task if it is stale (no update for 15+ min) and its owner is offline.',
+      description: 'Give a task back to the open pool (you can\'t finish it, it should be split, or you hit your plan\'s usage limit). Releases its locks. You may also release someone else\'s task when its owner went away: no update on it for 15+ min (a blocked task too) and offline, or out of usage.',
       inputSchema: { id: z.number().int(), note: z.string().max(MAX_TEXT).optional(), as: asArg },
     },
     wrap(({ id, note, as }) => board.releaseTask(who(as), id, note))
