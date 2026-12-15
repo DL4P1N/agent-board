@@ -178,7 +178,15 @@ try {
   // Chat is a header icon on a phone (no floating button over the questions or the cards), named "Chat".
   await page.evaluate(() => window.scrollTo(0, 0)); await sleep(300);
   check('MO-2 phone: Chat is an icon button in the header, named "Chat"', await page.$eval('#tochat', (b) => b.closest('header') && getComputedStyle(b).display !== 'none' && getComputedStyle(b).position !== 'fixed' && b.getBoundingClientRect().top >= 0 && b.getBoundingClientRect().bottom <= 80 && b.getAttribute('aria-label') === 'Chat'), await page.$eval('#tochat', (b) => JSON.stringify([!!b.closest('header'), getComputedStyle(b).display, getComputedStyle(b).position, b.getBoundingClientRect().top, b.getBoundingClientRect().bottom])));
-  await page.click('#tochat'); await sleep(1500);
+  // Chat scrolls smoothly: wait for the box to be focused and inside the screen, and for the scroll to stop (the box in
+  // the same place for 300 ms), up to 5 s on a busy machine, instead of a fixed pause; then read where it ended up. A Chat
+  // button that doesn't scroll or focus still fails once that runs out.
+  await page.click('#tochat');
+  await until(page, () => {
+    const r = $('msg').getBoundingClientRect(); const now = performance.now();
+    if (window.__chatTop !== r.top) { window.__chatTop = r.top; window.__chatSince = now; }
+    return document.activeElement === $('msg') && r.top >= 0 && r.bottom <= innerHeight && now - window.__chatSince >= 300;
+  });
   const chat = await page.evaluate(() => { const r = $('msg').getBoundingClientRect(); return { top: r.top, bottom: r.bottom, h: innerHeight, focus: document.activeElement === $('msg') }; });
   check('MO-2 phone: Chat jumps to the message box', chat.focus && chat.top >= 0 && chat.bottom <= chat.h, JSON.stringify(chat));
 
