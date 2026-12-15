@@ -96,5 +96,26 @@ await board.relaunch();
 const after = (await human('/state')).presence.find((p) => p.name === 'ana');
 check('helpers and their models survive a server restart', after?.helpers.some((x) => x.name === 'ui-worker' && x.model === 'GPT-5.6') && after.helpers.some((x) => x.name === 'auth-worker' && x.done_at), JSON.stringify(after?.helpers));
 
+// ---- caps: one agent token making up a new `as` on every call ----
+// Each new name was a row that every /api/state listed for 6 hours: about 1 MB more per page load each minute.
+{
+  const flo = await agent(board, 'flo');
+  const t = await human('/tasks', 'POST', { title: 'Work for an early helper', size: 'S' });
+  const cl = await flo('claim_task', { id: t.id, as: 'h0' });
+  for (let i = 1; i <= 40; i++) await flo('set_activity', { doing: 'x'.repeat(200), as: `h${i}` });
+  const hs = (await parent('flo')).helpers;
+  check('an agent keeps at most 30 helpers, the newest ones', hs.length === 30 && hs.some((x) => x.name === 'h40') && !hs.some((x) => x.name === 'h5'), `${hs.length} ${hs.map((x) => x.name).join(',')}`);
+  // h0 is the oldest, so it was dropped; its next call brings it back, on its task.
+  await flo('set_activity', { doing: 'back on the task', as: 'h0' });
+  for (const n of ['fa', 'fb', 'fc', 'fd', 'fe', 'ff', 'fg']) {
+    const a = await agent(board, n);
+    for (let i = 0; i < 30; i++) await a('set_activity', { doing: 'y'.repeat(200), as: `w${i}` });
+  }
+  const st2 = await human('/state');
+  const total = st2.presence.reduce((n, p) => n + (p.helpers?.length || 0), 0);
+  check('/api/state lists at most 200 helpers in all (8 agents with 30 each)', total === 200, total);
+  check('…the one working on a task is among them, with its task', st2.presence.find((p) => p.name === 'flo')?.helpers.some((x) => x.name === 'h0' && x.task_id === t.id), `${JSON.stringify(cl).slice(0, 120)} ${JSON.stringify(st2.presence.find((p) => p.name === 'flo')?.helpers.filter((x) => x.task_id))}`);
+}
+
 ac.abort();
 await finish(R, { board });

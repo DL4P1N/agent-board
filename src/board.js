@@ -14,6 +14,11 @@ const AGENT_ONLINE_MS = 10 * 60 * 1000;
 const HELPER_IDLE_MS = Number(process.env.BOARD_HELPER_IDLE_MS) || AGENT_ONLINE_MS;
 // Helpers finished or idle for longer than this drop out of /api/state.
 const HELPER_KEEP_MS = 6 * 60 * 60 * 1000;
+// Every new `as` is a helper row, and every /api/state lists them: one agent token making up names could grow each
+// page load by a megabyte a minute. An agent keeps its newest HELPERS_PER_AGENT (finished ones go first; a real
+// orchestrator runs a handful at once), and /api/state lists at most HELPERS_LISTED, those the board shows first.
+const HELPERS_PER_AGENT = 30;
+const HELPERS_LISTED = 200;
 // How long a laptop keeps an agent name after it was last seen, when its agent holds no active tasks.
 const NAME_LEASE_MS = 30 * 60 * 1000;
 // An agent that made a real board call (not just waiting/reading) this recently counts as busy.
@@ -1675,6 +1680,8 @@ export class Board {
     if (!prev) {
       this.db.prepare('INSERT INTO helpers (parent, name, started_at, last_seen) VALUES (?,?,?,?)').run(parent, name, now, now);
       this.db.prepare('DELETE FROM helpers WHERE COALESCE(done_at, last_seen) < ?').run(now - 4 * HELPER_KEEP_MS);
+      this.db.prepare('DELETE FROM helpers WHERE parent = ? AND rowid NOT IN (SELECT rowid FROM helpers WHERE parent = ? ORDER BY done_at IS NOT NULL, last_seen DESC, started_at DESC LIMIT ?)')
+        .run(parent, parent, HELPERS_PER_AGENT);
       return true;
     }
     const gone = !!prev.done_at || now - prev.last_seen >= HELPER_IDLE_MS;
@@ -1719,6 +1726,15 @@ export class Board {
         task_id: task?.id ?? null, doing: active && h.doing && now - (h.doing_at || 0) < ACTIVITY_MS ? h.doing : null,
       });
       by.set(h.parent, list);
+    }
+    // Over the caps (see HELPERS_LISTED), keep the rows the board draws first: those on a task or saying what they
+    // do, then the active ones, then the most recently seen.
+    const rank = (a, b) => (!!b.task_id - !!a.task_id) || (!!(b.active && b.doing) - !!(a.active && a.doing)) || (b.active - a.active) || b.last_seen - a.last_seen;
+    for (const [parent, list] of by) if (list.length > HELPERS_PER_AGENT) by.set(parent, list.sort(rank).slice(0, HELPERS_PER_AGENT));
+    const all = [...by.values()].flat();
+    if (all.length > HELPERS_LISTED) {
+      const keep = new Set(all.sort(rank).slice(0, HELPERS_LISTED));
+      for (const [parent, list] of by) by.set(parent, list.filter((h) => keep.has(h)));
     }
     for (const list of by.values()) list.sort((a, b) => (b.active - a.active) || a.started_at - b.started_at);
     return by;
