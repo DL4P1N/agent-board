@@ -522,8 +522,6 @@ const next = (b, who) => b.nextAction(who).next_action;
   check('N4: a human\'s cancel quotes the title and names its author', evs().at(-1).text.includes('"Hostile title for cancel"') && /by mal/.test(evs().at(-1).text), evs().at(-1).text);
 }
 
-for (const b of boards) b.close();
-
 // ================= Review 3 U1: a blocked task whose owner left =================
 {
   const b = fresh();
@@ -672,6 +670,8 @@ for (const b of boards) b.close();
   b.claimTask('ana', t2.id); b.updateTask('ana', t2.id, { status: 'review' }); b.updateTask('ben', t2.id, { status: 'done' });
   check('U5: a question from before the last task was done doesn\'t count', /ask_human whether there is more to do/.test(next(b, 'ben')), next(b, 'ben'));
 }
+
+for (const b of boards) b.close();
 
 // ================= HTTP: event roles, names across roles, the Stop hook (M2a, M2b) =================
 const board = await startBoard();
