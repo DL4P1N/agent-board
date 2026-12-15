@@ -94,13 +94,16 @@ await page.type(ta, ' project, client id is in 1Password');
 await page.evaluate(() => {
   const body = document.getElementById('o-left-b'), own = body.animate;
   body.animate = function (...a) { const g = own.apply(this, a); if (g.id === 'glide' && window.__qf.mid == null) { const was = g.currentTime; g.currentTime = g.effect.getComputedTiming().activeDuration / 2; window.__qf.mid = Math.round(body.getBoundingClientRect().height); window.__qf.hs.push(window.__qf.mid); g.currentTime = was; } return g; };
-  setTimeout(() => { delete body.animate; }, 2500);
 });
-await page.evaluate(() => { const q = (window.__qf = { leaving: 0, hs: [] }); const t0 = performance.now(); const loop = () => { q.leaving = Math.max(q.leaving, document.querySelectorAll('#questions > .leaving').length); q.hs.push(Math.round(document.getElementById('o-left-b').getBoundingClientRect().height)); if (performance.now() - t0 < 2500) requestAnimationFrame(loop); }; loop(); });
+await page.evaluate(() => { const q = (window.__qf = { leaving: 0, hs: [] }); const t0 = performance.now(); const loop = () => { q.leaving = Math.max(q.leaving, document.querySelectorAll('#questions > .leaving').length); q.hs.push(Math.round(document.getElementById('o-left-b').getBoundingClientRect().height)); if (!q.stop && performance.now() - t0 < 10e3) requestAnimationFrame(loop); }; loop(); });
 await page.keyboard.press('Enter');
 await page.waitForFunction(() => document.querySelectorAll('.qcard:not(.leaving)').length === 1, { timeout: 5000 });
 check('answer sent with Enter; question removed', true);
-await sleep(600);
+// Until it has all gone (the fading copy removed, the glide over), not a fixed time: on a busy machine the server's answer
+// and the glide it starts can come later than that.
+await page.waitForFunction(() => window.__qf.mid != null && document.querySelectorAll('#questions > .qcard').length === 1 && !document.getElementById('o-left-b').getAnimations().some((a) => a.id === 'glide'), { timeout: 8000 }).catch(() => {});
+await sleep(200);
+await page.evaluate(() => { window.__qf.stop = true; delete document.getElementById('o-left-b').animate; });
 const qf = await page.evaluate(() => { const { leaving, hs } = window.__qf; const a = hs[0], b = hs.at(-1); return { leaving, a, b, between: hs.some((h) => (h - a) * (h - b) < -4), up: Math.max(...hs) - a, left: document.querySelectorAll('#questions > .qcard').length }; });
 check('answering: only the answered card fades out (no copies of the others over them), and Needs attention (its whole body, the Blocked list too) shrinks in step (a frame part-way, never a frame taller first)', qf.leaving === 1 && qf.left === 1 && qf.b < qf.a && qf.between && qf.up <= 1, JSON.stringify({ ...qf, hs: undefined }));
 const toastTxt = await page.$eval('#toasts', (e) => e.innerText);
