@@ -50,6 +50,16 @@ const ja = join('copilot-vscode', a);
 const aNow = read(path.join(a, '.vscode', 'mcp.json'));
 check('tracked mcp.json: left as it was (no token), join says why and fails', aNow === trackedText && !aNow.includes(agentToken()) && /mcp\.json is tracked by git, so the board's address/.test(ja.out) && ja.status === 1, ja.out.slice(-600));
 
+// ---- .vscode is a link (a junction on Windows) to a tracked folder: git says .vscode/mcp.json isn't tracked, but
+// writing it would change the tracked cfg/mcp.json. Refused, the tracked file left as it was ----
+const linked = newRepo('linked', { 'cfg/mcp.json': trackedText, 'README.md': 'x\n' }, ['cfg/mcp.json', 'README.md']);
+const link = path.join(linked, '.vscode');
+fs.symlinkSync(path.join(linked, 'cfg'), link, 'junction');
+const jl = join('copilot-vscode', linked);
+check('.vscode is a link to a tracked folder: nothing written through it, join says why and fails',
+  read(path.join(linked, 'cfg', 'mcp.json')) === trackedText && !git('-C', linked, 'diff', '--name-only').stdout.trim() && /\.vscode is a link .*was not written into \.vscode\/mcp\.json/.test(jl.out) && jl.status === 1, jl.out.slice(-600));
+if (process.platform === 'win32') fs.rmdirSync(link); else fs.unlinkSync(link); // the link only, not the folder it points to
+
 // ---- one tracked under another case (.vscode/MCP.json): the same file where the file system ignores case ----
 const ci = newRepo('tracked-case', { '.vscode/MCP.json': trackedText }, ['.vscode/MCP.json']);
 const ignoreCase = git('-C', ci, 'config', '--type=bool', 'core.ignorecase').stdout.trim() === 'true';

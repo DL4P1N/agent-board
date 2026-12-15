@@ -537,6 +537,7 @@ function setupOther({ mcpUrl, agent }) {
 function setupCopilotVSCode({ mcpUrl, dir }) {
   if (!dir) throw new Error('Copilot in VS Code is configured per repo: re-run with --repo <path-to-project-repo>.');
   const mcpPath = path.join(dir, '.vscode', 'mcp.json');
+  refuseLinked(mcpPath, dir);
   refuseTracked(mcpPath, dir);
   keepOutOfGit(mcpPath, true, dir, { token: true }); // it will hold the token, whoever made it
   const cfg = readConfig(mcpPath, dir);
@@ -698,6 +699,30 @@ function refuseTracked(file, dir) {
   const rel = path.relative(dir, file).replace(/\\/g, '/');
   if (!isTracked(rel, dir)) return;
   throw new Error(`${rel} is tracked by git, so the board's address (it holds the agent token) was not written into it: a commit would publish the token. Untrack it (git rm --cached ${rel}) and re-run join.`);
+}
+// A file that will hold the agent token must be in a plain folder of the repo. Through a link (a symlink, or a
+// junction on Windows: a .vscode committed as a link, or made by hand) it lands somewhere git's answers about the
+// path as written don't cover: a tracked folder (cfg/mcp.json, published by the next commit) or outside the repo.
+function refuseLinked(file, dir) {
+  const rel = path.relative(dir, file);
+  let p = dir;
+  for (const part of rel.split(path.sep)) {
+    p = path.join(p, part);
+    let st;
+    try { st = fs.lstatSync(p); } catch { break; } // not there yet: join makes a plain folder
+    if (!st.isSymbolicLink()) continue;
+    let to = '';
+    try { to = fs.realpathSync.native(p); } catch {}
+    throw new Error(`${path.relative(dir, p).replace(/\\/g, '/')} is a link${to ? ` (to ${to})` : ''}, so the board's address (it holds the agent token) was not written into ${rel.replace(/\\/g, '/')}: git can't tell where it would end up (a tracked file, or outside the repo). Replace the link with a plain ${p === file ? 'file' : 'folder'} and re-run join.`);
+  }
+  // Even with no link of its own, the folder must really be inside the repo.
+  const folder = path.dirname(file);
+  if (!fs.existsSync(folder)) return;
+  const real = canonPath(folder);
+  const top = canonPath(dir);
+  if (real !== top && !real.startsWith(`${top}/`)) {
+    throw new Error(`${path.relative(dir, folder).replace(/\\/g, '/')} is outside the repo (it is ${real}), so the board's address (it holds the agent token) was not written there. Make it a plain folder of the repo and re-run join.`);
+  }
 }
 // A JSON config join is about to change: {} when there is none. A BOM, comments and trailing commas (VS Code
 // and Gemini allow them) are read; comments can't be kept, so that original is copied aside first and the user
