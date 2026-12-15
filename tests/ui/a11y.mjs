@@ -179,6 +179,12 @@ try {
   await page.evaluate(() => { $('msg').value = ''; $('msg').blur(); });
   check('the chat box is a combobox controlling the @ list: collapsed, expanded with the selected name active while it shows, collapsed after Esc', c0.role === 'combobox' && c0.ctl === 'msg-ac' && c0.lb === 'listbox' && c0.exp === 'false' && !c0.list && c1.exp === 'true' && c1.list && c1ok && c2.exp === 'false' && !c2.act && !c2.list, JSON.stringify([c0, c1, c2]));
 
+  // A column's heading reads "Open, 5 tasks": no space before the comma.
+  const colH = await page.evaluate(() => [...document.querySelectorAll('#board .col h3')].map((h) => h.closest('.col').id));
+  const colNames = [];
+  for (const id of colH) { const n = await page.accessibility.snapshot({ root: await page.$(`#${id} h3`), interestingOnly: false }); colNames.push(n?.name); }
+  check('column headings read "Open, 5 tasks" (no space before the comma)', colNames.length >= 4 && colNames.every((n) => /^[A-Z][\w ]*\w, \d+ tasks?$/.test(n || '')), JSON.stringify(colNames));
+
   // ---- Accessibility lows of the 2026-11-24 real-use review ----
   // A long title opens showing its start.
   const longT = await rest(board, 'dana', '/tasks', 'POST', { title: 'A very long task title that keeps going on and on about the voting widget and its leaderboard and the rate limit and the colours, until it ends HERE' });

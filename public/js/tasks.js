@@ -267,8 +267,10 @@ function renderBoardNow() {
     const empty = !state.tasks.length ? '' : tv.q.trim() && !total ? 'No matches' : filterRoot() && !total ? `No tasks for ${esc(filterRoot())}` : COL_EMPTY[s];
     // Feature freeze: Open says what can still start; after the demo time, that nothing does.
     const desc = s === 'open' && tm.past ? PAST_DESC : s === 'open' && tm.frozen ? FROZEN_DESC : COL_DESC[s];
-    // The column's heading reads "Open, 5 tasks" (not "Open5"); the columns aren't landmarks of their own.
-    return `<div class="col s-${s} ${total ? 'has' : ''}" data-status="${s}" id="col-${s}"><h3 title="${COL_DESC[s]}"><span id="colh-${s}">${LABEL[s]}</span><span><span class="vh">, </span><span id="colc-${s}">${total}</span><span class="vh"> ${total === 1 ? 'task' : 'tasks'}</span>${s === 'done' ? '<button type="button" class="dclose" data-act="done-toggle" data-fk="done-close" aria-expanded="true" aria-label="Collapse the Done column" title="Collapse"><span class="chev" aria-hidden="true">▾</span></button>' : ''}</span></h3><p class="cd${desc !== COL_DESC[s] ? ' fz-note' : ' vh'}" id="cold-${s}" title="${desc}">${desc}</p>
+    // The column's heading reads "Open, 5 tasks" (not "Open5"); the columns aren't landmarks of their own. Its name is
+    // an aria-label: the heading is a flex box, and the browser puts a space between its items, so its text alone (the
+    // hidden ", " and " tasks" in it) read "Open , 5 tasks".
+    return `<div class="col s-${s} ${total ? 'has' : ''}" data-status="${s}" id="col-${s}"><h3 title="${COL_DESC[s]}" aria-label="${LABEL[s]}, ${plural(total, 'task')}"><span id="colh-${s}">${LABEL[s]}</span><span><span class="vh">, </span><span id="colc-${s}">${total}</span><span class="vh"> ${total === 1 ? 'task' : 'tasks'}</span>${s === 'done' ? '<button type="button" class="dclose" data-act="done-toggle" data-fk="done-close" aria-expanded="true" aria-label="Collapse the Done column" title="Collapse"><span class="chev" aria-hidden="true">▾</span></button>' : ''}</span></h3><p class="cd${desc !== COL_DESC[s] ? ' fz-note' : ' vh'}" id="cold-${s}" title="${desc}">${desc}</p>
       ${items.length ? `<ul class="cards">${items.map((t) => `<li>${card(t)}</li>`).join('')}</ul>` : empty ? `<div class="empty-note">${empty}</div>` : ''}${more}</div>`;
   }).join('');
   const el = $('board');
