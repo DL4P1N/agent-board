@@ -22,9 +22,19 @@ let log = '';
 demo.stdout.on('data', (d) => { log += d; });
 const demoExit = new Promise((r) => demo.once('exit', r));
 process.once('exit', () => { try { demo.kill(); } catch {} });
-for (let i = 0; i < 300 && !/Data folder:/.test(log); i++) await sleep(100);
+// Seeding the demo makes a few hundred MCP calls: on a busy machine that has taken more than 30s, so the wait is for
+// its "Data folder:" line or its exit, not for a fixed time (3 minutes at most, well within the runner's 8).
+let demoGone = false;
+demoExit.then(() => { demoGone = true; });
+for (let i = 0; i < 1800 && !demoGone && !/Data folder:/.test(log); i++) await sleep(100);
 const url = log.match(/Board \(as "you"\):\s+(\S+)/)?.[1];
-if (!url) { console.log(`CRASH the demo did not start:\n${log}`); process.exit(1); }
+if (!url) {
+  // "stop" lets the demo end its board and delete its temp folder (a kill on Windows skips its exit handler).
+  try { demo.stdin.write('stop\n'); } catch {}
+  await Promise.race([demoExit, sleep(15000)]);
+  console.log(`CRASH the demo did not start:\n${log}`);
+  process.exit(1);
+}
 
 const browser = await launchBrowser({ office: true, args: ['--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 const until = (page, fn, arg, timeout = 8000) => page.waitForFunction(fn, { timeout, polling: 100 }, arg).then(() => true).catch(() => false);
