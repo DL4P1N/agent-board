@@ -726,12 +726,16 @@ export class Board {
   // - open and proposed tasks the freeze or the demo time keep anyone from claiming: freeze_note, the text agents get;
   // - tasks someone may take over (stale with the owner offline, or the owner out of usage): takeover, true when it is
   //   allowed now, false when the freeze or the demo time would refuse it (nobody could claim it again).
+  // The agents' presence rows are read once for the whole list, not once per task.
   stateTasks() {
-    const time = timeInfo(this.getSettings());
+    const s = this.getSettings();
+    const time = timeInfo(s);
+    const { lookup } = this.agentRows();
+    const available = (n) => rowOnline(lookup(n)) && !rowLimited(lookup(n));
     return this.listTasks().map((t) => {
-      const extra = t.status === 'review' ? this.reviewState(t) : {};
+      const extra = t.status === 'review' ? this.reviewState(t, available) : {};
       if (time.frozen && ['open', 'proposed'].includes(t.status)) { const note = this.freezeNote(t); if (note) extra.freeze_note = note; }
-      if (this.ownerAway(t)) extra.takeover = !this.claimGate(t);
+      if (this.ownerAway(t)) extra.takeover = !this.claimGate(t, s);
       return { ...t, ...extra };
     });
   }
@@ -1024,12 +1028,13 @@ export class Board {
   // How long a task has waited in review (since its last move to review), and whether it's stalled: REVIEW_STALL_MIN
   // or more with nobody on it (nobody took it with claim_review, or whoever did isn't around). A named integrator
   // merges without claim_review, so its reviews count as stalled too once they wait that long. For the web board.
-  reviewState(task) {
+  // available: isAvailable, or the same from presence rows the caller already read.
+  reviewState(task, available = (n) => this.isAvailable(n)) {
     if (task?.status !== 'review') return { review_since: null, review_wait_min: null, review_stalled: false };
     const row = this.db.prepare("SELECT ts FROM events WHERE task_id = ? AND kind = 'task_updated' AND json_extract(data, '$.status') = 'review' AND COALESCE(json_extract(data, '$.from'), '') != 'review' ORDER BY id DESC LIMIT 1").get(task.id);
     const since = row?.ts ?? task.updated_at;
     const min = Math.max(0, Math.floor((Date.now() - since) / 60e3));
-    const onIt = !!task.reviewer && this.isAvailable(task.reviewer);
+    const onIt = !!task.reviewer && available(task.reviewer);
     return { review_since: since, review_wait_min: min, review_stalled: !onIt && min >= REVIEW_STALL_MIN };
   }
 
@@ -1594,14 +1599,19 @@ export class Board {
   }
 
   isOnline(name) {
-    const r = this.agentRow(name);
-    return !!r && Date.now() - r.last_seen < AGENT_ONLINE_MS;
+    return rowOnline(this.agentRow(name));
   }
 
   // Marked by a human as out of usage (until a time, or until it calls the board again).
   isLimited(name) {
-    const r = this.agentRow(name);
-    return !!r?.limited_at && (!r.limited_until || Date.now() < r.limited_until);
+    return rowLimited(this.agentRow(name));
+  }
+
+  // Every agent's presence row by name, read once: for code that looks up many agents (presence, stateTasks).
+  // lookup(name) is agentRow(name) without a query each time.
+  agentRows() {
+    const rows = new Map(this.db.prepare("SELECT * FROM presence_v2 WHERE kind = 'agent'").all().map((r) => [r.name, r]));
+    return { rows, lookup: (name) => rows.get(agentRootOf(normName(name))) || null };
   }
 
   // Online and able to work.
@@ -1628,12 +1638,14 @@ export class Board {
 
   // How many tasks this agent may hold at once (plan, or a human's override) and how many it holds now.
   // The planner gets extra slots for helpers when there's ready work and nobody else is free.
-  capacity(name, { withExtra = true } = {}) {
+  // row and active: the agent's presence row and its count of held tasks (activeCounts), when the caller already has
+  // them (presence() works this out for every agent, so it reads the tasks once, not once per agent).
+  capacity(name, { withExtra = true, row, active } = {}) {
     const root = agentRootOf(normName(name));
-    const p = this.agentRow(root) || {};
+    const p = (row === undefined ? this.agentRow(root) : row) || {};
     const base = baseSlots(p);
     // Blocked tasks don't hold a slot: the agent can work on something else while it waits.
-    const active = this.listTasks({ status: ['claimed', 'in_progress'] }).filter((t) => sameTeam(root, t.assignee)).length;
+    active ??= this.listTasks({ status: ['claimed', 'in_progress'] }).filter((t) => sameTeam(root, t.assignee)).length;
     let extra = 0;
     const inUse = Math.max(0, active - base);
     if (withExtra) {
@@ -1820,11 +1832,12 @@ export class Board {
     const settings = this.getSettings();
     const known = this.knownPeople(rows);
     const helpers = this.helpersByParent(tasks);
+    const held = activeCounts(tasks);
     const out = rows.map((r) => {
       if (r.kind !== 'agent') return { name: r.name, person: r.name, kind: r.kind, client: r.client || null, last_seen: r.last_seen, online: humansOnline.has(r.name) };
-      const limited = this.isLimited(r.name) ? { since: r.limited_at, until: r.limited_until || null, note: r.limited_note || null, by: r.limited_by || 'human' } : null;
+      const limited = rowLimited(r) ? { since: r.limited_at, until: r.limited_until || null, note: r.limited_note || null, by: r.limited_by || 'human' } : null;
       const doing = this.doing(r.name, { row: r, tasks, settings });
-      const cap = this.capacity(r.name);
+      const cap = this.capacity(r.name, { row: r, active: held.get(normName(agentRootOf(r.name))) || 0 });
       return {
         name: r.name,
         person: r.person || guessPerson(r.name, known),
@@ -2218,8 +2231,8 @@ export class Board {
 
   // Why claiming is not allowed right now, or '' if it is. After the demo time nothing is claimed; during the freeze
   // only what freezeAllows (task: the one being claimed; none: is claiming frozen at all).
-  claimGate(task = null) {
-    const s = this.getSettings();
+  // s: the settings, when the caller already read them.
+  claimGate(task = null, s = this.getSettings()) {
     if (s.require_approval && !s.plan_approved) return 'The humans have not approved the task list yet. Wait (wait_for_events); they approve it on the web board.';
     const t = timeInfo(s);
     if (t.past) return `The demo time (${t.deadlineStamp}) has passed: no more claims. Wrap up: push and merge what's finished, release what isn't with a note, and post a short status in general. ${MOVE_DEMO}`;
@@ -2531,6 +2544,27 @@ export function agentRootOf(name) {
 // A model name as the agent gave it: control chars stripped, spaces collapsed, max 60 chars; '' when empty.
 function cleanModel(model) {
   return String(model ?? '').replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
+}
+
+// An agent's presence row: online (called the board in the last 10 min), and marked out of usage (until a time, or
+// until it calls the board again). false for no row.
+function rowOnline(r) {
+  return !!r && Date.now() - r.last_seen < AGENT_ONLINE_MS;
+}
+function rowLimited(r) {
+  return !!r?.limited_at && (!r.limited_until || Date.now() < r.limited_until);
+}
+
+// How many tasks each team holds that take a slot (claimed or in progress; blocked ones don't), by root name: the
+// `active` of capacity(), worked out for every agent from one task list.
+function activeCounts(tasks) {
+  const n = new Map();
+  for (const t of tasks) {
+    if (!t.assignee || (t.status !== 'claimed' && t.status !== 'in_progress')) continue;
+    const k = normName(agentRootOf(t.assignee));
+    n.set(k, (n.get(k) || 0) + 1);
+  }
+  return n;
 }
 
 // How many tasks an agent may hold at once: a human's override, else its plan, else the tool's default.
