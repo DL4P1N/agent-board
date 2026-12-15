@@ -24,7 +24,9 @@ import { agentTokenFor } from '../src/tokens.js';
 const R = [];
 const check = (n, ok, x = '') => R.push(`${ok ? 'PASS' : 'FAIL'} ${n}${x !== '' ? ' — ' + x : ''}`);
 const ADMIN = 'adm-join-boards';
-const board = await startBoard({ env: { BOARD_ADMIN_TOKEN: ADMIN } });
+// No timed backups: the restore below takes the newest backup, which must be the one this test makes (a loaded
+// machine passed the server's first backup, 30 s in, before board B's message was posted, and "latest" was that one).
+const board = await startBoard({ env: { BOARD_ADMIN_TOKEN: ADMIN, BOARD_BACKUP_MINUTES: '0' } });
 const A = board.base; // the default board, at the root
 
 // A second board, made the way the Boards page does it.
