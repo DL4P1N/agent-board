@@ -5,7 +5,8 @@
 // replaces %NAME% inside quotes and nothing escapes that, so an argument that would pick up a variable is refused.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { killTree } from './board.mjs';
 
 const found = new Map();
 // The matches on PATH, in the order the shell would pick them ([] when missing). Looked up once per program.
@@ -48,4 +49,34 @@ export function command(bin, argv) {
 export function runSync(bin, argv, opts = {}) {
   const [file, args, extra] = command(bin, argv) || [bin, argv, {}];
   return spawnSync(file, args, { encoding: 'utf8', windowsHide: true, ...opts, ...extra });
+}
+
+// spawn through command(), for a program that may run for long (git clone). It is ended, with everything it started,
+// once it has printed nothing for idleMs (stuck: a server that stopped answering, a login prompt nobody sees), not
+// after a fixed time: a big clone on a slow network can take many minutes while it shows its progress. Resolves
+// { status, signal, stdout, stderr, idle, error } (idle: it was ended for being silent; the outputs' last 64 KB).
+export function runIdle(bin, argv, { idleMs = 5 * 60e3, ...opts } = {}) {
+  return new Promise((resolve) => {
+    const [file, args, extra] = command(bin, argv) || [bin, argv, {}];
+    // On POSIX in its own process group, so that ending it also ends the helpers it started (git's remote-https and
+    // index-pack); on Windows taskkill /T finds them.
+    const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts, ...extra, detached: process.platform !== 'win32' });
+    const out = { stdout: '', stderr: '' };
+    let idle = false;
+    let timer = null;
+    const quiet = () => { clearTimeout(timer); timer = setTimeout(() => { idle = true; killTree(child, { group: true }); }, idleMs); };
+    for (const k of ['stdout', 'stderr']) child[k].on('data', (d) => { out[k] = (out[k] + d).slice(-64e3); quiet(); });
+    // Ctrl+C ends this process; what it started must not go on without it (in its own group, it isn't sent the signal).
+    const stop = () => { killTree(child, { group: true }); process.exit(130); };
+    process.once('SIGINT', stop);
+    const done = (status, signal, error = null) => {
+      clearTimeout(timer);
+      process.off('SIGINT', stop);
+      resolve({ status, signal, ...out, idle, error });
+    };
+    // Not started (not found, say): 'error' and maybe no 'close'. A second resolve does nothing.
+    child.on('error', (e) => done(null, null, e));
+    child.on('close', (status, signal) => done(status, signal));
+    quiet();
+  });
 }

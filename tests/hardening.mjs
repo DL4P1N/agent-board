@@ -203,6 +203,23 @@ try {
     check("N9: a new board's name is stored without control characters", nb.status === 200 && listed?.name === 'Kube [2Jcon', JSON.stringify(listed?.name));
   }
 
+  // ---- join's git clone: no fixed time limit, but ended (with what it started) once it shows no progress ----
+  {
+    const { runIdle } = await import('../scripts/lib/run.mjs');
+    // Prints every 100 ms for 1.2 s: longer than the 400 ms limit in all, but never silent that long.
+    const busy = await runIdle(process.execPath, ['-e', 'let n = 0; const t = setInterval(() => { process.stderr.write(`step ${++n}\\r`); if (n === 12) clearInterval(t); }, 100);'], { idleMs: 400 });
+    check('clone limit: a program that keeps printing runs to the end, past the limit', busy.status === 0 && !busy.idle && /step 12/.test(busy.stderr), JSON.stringify(busy));
+    // Prints once, starts a helper of its own (as git starts remote-https), and both go silent.
+    const pidFile = path.join(tempDir('agent-board-idle-'), 'helper.pid');
+    const script = `const { spawn } = require('node:child_process'); const h = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60e3)'], { stdio: 'ignore' }); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(h.pid)); console.log('Cloning…'); setTimeout(() => {}, 60e3);`;
+    const t0 = Date.now();
+    const stuck = await runIdle(process.execPath, ['-e', script], { idleMs: 800 });
+    const took = Date.now() - t0;
+    let helperGone = false;
+    try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0); } catch (e) { helperGone = e.code === 'ESRCH'; }
+    check('clone limit: a silent program is ended after the limit, with the helper it started', stuck.idle && stuck.status !== 0 && took < 15e3 && helperGone, `${JSON.stringify(stuck)} took ${took} ms, helper gone: ${helperGone}`);
+  }
+
   // ---- N10: look-alikes of "board" and "anonymous" are reserved too, for agents and people ----
   {
     const AG = agentTokenFor(board.token);

@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs as parseArgsUtil } from 'node:util';
 import readline from 'node:readline/promises';
 import { runDoctor, CONFIG_PATH } from './doctor.mjs';
-import { onPath, runSync } from './lib/run.mjs';
+import { onPath, runIdle, runSync } from './lib/run.mjs';
 import { parseJsonc, isPlainJson } from './lib/jsonc.mjs';
 import { agentTokenFor, writeTokenFile } from '../src/tokens.js';
 import { isRepoUrl, printable } from '../src/repo-url.js';
@@ -71,6 +71,8 @@ const CODEX_GH_ALLOW = [['pr'], ['run']];
 const FORCE_PUSH = ['--force', '-f', '--force-with-lease'];
 // What older join versions pre-approved for Claude Code: far broader than needed, so removed on re-run.
 const LEGACY_ALLOW = ['Bash(git:*)', 'Bash(gh:*)'];
+// git clone is ended once it has shown no progress for this long (it may take far longer in all, while it shows some).
+const CLONE_IDLE_MS = 5 * 60e3;
 const FORCE_NOTE = 'force pushes are discouraged, not prevented: protect main on GitHub (docs/hosting.md: "Protect main")';
 
 const args = parseArgs(process.argv.slice(2));
@@ -308,9 +310,22 @@ if (!args.repo) {
   for (let i = 0; i < 3 && !r && rl && /^required/.test(why) && !(sibling && !fs.existsSync(sibling)); i++) r = await ask(`A repo path is ${why}. Path to your copy of the project repo`, def);
   if (r) args.repo = r.replace(/^["']|["']$/g, '');
   else if (sibling && rl && !fs.existsSync(sibling)) {
-    const c = run('git', ['clone', '--', projectUrl, sibling]);
+    console.log(`  • cloning ${projectUrl} into ${sibling} …`);
+    // A clone stopped half way (no progress for CLONE_IDLE_MS, or Ctrl+C) leaves a folder that would be offered as the
+    // repo next time: it goes (it didn't exist before).
+    const drop = () => { try { fs.rmSync(sibling, { recursive: true, force: true, maxRetries: 5 }); } catch {} };
+    process.once('exit', drop);
+    // --progress: git shows its progress only to a terminal otherwise, and the progress is what tells a slow clone
+    // from a stuck one.
+    const c = await runIdle('git', ['clone', '--progress', '--', projectUrl, sibling], { idleMs: CLONE_IDLE_MS });
+    process.off('exit', drop);
+    // What git printed last (its progress lines end in a carriage return), without the server's control characters.
+    const last = printable((c.stderr || '').split(/[\r\n]+/).filter((l) => l.trim()).pop() || c.error?.message || '').slice(0, 200);
     if (c.status === 0) { ok(`cloned ${projectUrl} → ${sibling}`); args.repo = sibling; }
-    else bad(`git clone failed: ${(c.stderr || '').trim().split('\n').pop()}`);
+    else if (c.idle) {
+      drop();
+      bad(`git clone stopped: it showed no progress for ${CLONE_IDLE_MS / 60e3} minutes (a server that stopped answering, or a login prompt nobody saw). Clone it yourself, then run join again with --repo <that folder>.`);
+    } else bad(`git clone failed: ${last}`);
   }
 }
 rl?.close();
