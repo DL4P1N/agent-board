@@ -132,6 +132,8 @@ function pingedAt(t) {
   }
   return 0;
 }
+// A message that may be such a ping (render.js draws the cards again for one).
+const pinged = (e) => String(e.text).includes(' has had no update');
 function card(t) {
   const deps = t.depends_on.map((d) => ({ id: d, t: taskById(d) }));
   const waiting = t.status === 'done' ? [] : deps.filter((d) => !d.t || d.t.status !== 'done');
@@ -415,4 +417,4 @@ function askAgents(t) {
 let resizeT; addEventListener('resize', () => { if (ui.doneOpen) return; clearTimeout(resizeT); resizeT = setTimeout(() => { if (!$('app').hidden) render(); }, 200); });
 
 export { actionText, askAgents, blockedNote, ciPill, doneOpen, expandedEv, isAction, isChat, isLong, moveTask,
-  pingedAt, prFeedback, prInfo, renderBoard, renderBoardEmpty, renderBoardNote, renderCi, renderFilter, tv };
+  pinged, pingedAt, prFeedback, prInfo, renderBoard, renderBoardEmpty, renderBoardNote, renderCi, renderFilter, tv };

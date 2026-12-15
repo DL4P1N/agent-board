@@ -10,7 +10,7 @@ import { easeNeeds, renderNeeds, renderNow, renderQuestions } from './needs.js';
 import { checkNotify, renderBell, renderClock, renderTopbar } from './topbar.js';
 import { renderSetup } from './setup.js';
 import { fadeAgents, officeState, renderAgents } from './agents.js';
-import { renderBoard, renderBoardEmpty, renderBoardNote, renderCi, renderFilter } from './tasks.js';
+import { pinged, renderBoard, renderBoardEmpty, renderBoardNote, renderCi, renderFilter } from './tasks.js';
 import { announceActivity, dmUnreadCount, feedOnScreen, feedPlace, markDmSeen, renderFeed, renderLocks } from './activity.js';
 import { renderDialogLive } from './task-dialog.js';
 import { boardView, office } from './office.js';
@@ -18,32 +18,49 @@ import { renderDocks, renderOffice } from './panels.js';
 
 // ---------- render ----------
 let prevQIds = null;
-function render() { return inPass(renderPass); }
-function renderPass() {
+function render() { return inPass(() => renderPass(false)); }
+// Only chat messages came in (from the live stream, data.js) since the page was last drawn: what a message can change is
+// drawn (the feed, the title's and the tabs' counts, Needs attention's mentions, the Agents panel's last words, the
+// folded Activity's latest line, the open task's history, the room's bubbles), and what it can't is left as it is: the
+// task cards, Setup, the top bar, the banners and File locks. The cards do read a few messages (a subagent's makes its
+// agent count as started and online; a card's "no update" ping), and what they read from the other events (why a
+// task is blocked, when it started or went to review) can leave with the oldest event when the feed keeps its last 200:
+// if any of that changed, the whole page is drawn.
+function renderChat() { return inPass(() => renderPass(boardEvents() === boardEvs)); }
+// What the cards, Setup and the top bar read from the events: every event but a plain chat message (one from an
+// agent or a person, not a subagent, and not a card's ping).
+let boardEvs = '';
+const boardEvents = () => state.events.filter((e) => e.kind !== 'message' || String(e.author).includes('/') || pinged(e)).map((e) => e.id).join();
+function renderPass(chat) {
   const feedAt = feedPlace(); // a read, before anything is written
-  setText($('me'), me); $('me-btn').setAttribute('aria-label', `You: ${me}. Change your name`);
-  // Presenter view opens with the read-only viewer token, never the board token; hidden until the server gives one.
-  { const vt = state.setup?.viewer_token; const pl = $('present-link'); pl.hidden = !vt; $('present-row').hidden = !vt; if (vt) { const h = BASE + '/present.html?token=' + encodeURIComponent(vt); if (pl.getAttribute('href') !== h) pl.href = h; } }
-  // The session recap too (read-only, the same viewer token).
-  { const vt = state.setup?.viewer_token; $('recap-row').hidden = !vt; if (vt) { const h = BASE + '/recap.html?token=' + encodeURIComponent(vt); if ($('recap-link').getAttribute('href') !== h) $('recap-link').href = h; } }
+  if (!chat) {
+    boardEvs = boardEvents();
+    setText($('me'), me); $('me-btn').setAttribute('aria-label', `You: ${me}. Change your name`);
+    // Presenter view opens with the read-only viewer token, never the board token; hidden until the server gives one.
+    { const vt = state.setup?.viewer_token; const pl = $('present-link'); pl.hidden = !vt; $('present-row').hidden = !vt; if (vt) { const h = BASE + '/present.html?token=' + encodeURIComponent(vt); if (pl.getAttribute('href') !== h) pl.href = h; } }
+    // The session recap too (read-only, the same viewer token).
+    { const vt = state.setup?.viewer_token; $('recap-row').hidden = !vt; if (vt) { const h = BASE + '/recap.html?token=' + encodeURIComponent(vt); if ($('recap-link').getAttribute('href') !== h) $('recap-link').href = h; } }
+  }
   const { qOpen, unread } = renderTitle();
   // The open thread is read while it's on screen: the tab shown, and the feed in view (not folded or scrolled away).
   if (ui.tab === 'direct' && ui.dm && document.visibilityState === 'visible' && feedOnScreen() && markDmSeen(ui.dm)) renderTitle();
-  if (SLUG && state.board?.name) { const b = $('bname'); if (b.textContent !== state.board.name) { b.textContent = state.board.name; b.title = `Board "${state.board.name}" (/b/${SLUG}/) on this server`; } }
+  if (!chat && SLUG && state.board?.name) { const b = $('bname'); if (b.textContent !== state.board.name) { b.textContent = state.board.name; b.title = `Board "${state.board.name}" (/b/${SLUG}/) on this server`; } }
   renderNeeds(qOpen, unread);
   renderClock(); renderBell();
   const si = setupInfo();
   renderNow(qOpen, unread, si);
-  renderTopbar(si);
-  renderSetup(si);
-  renderBoardEmpty(si);
-  renderBoardNote(); renderCi();
+  if (!chat) {
+    renderTopbar(si);
+    renderSetup(si);
+    renderBoardEmpty(si);
+    renderBoardNote(); renderCi();
+  }
   renderQuestions(qOpen);
   renderAgents(si, qOpen); requestAnimationFrame(fadeAgents);
   renderFilter();
-  if (!ui.dragging) renderBoard();
+  if (!chat && !ui.dragging) renderBoard();
   renderFeed(unread.length, feedAt);
-  renderLocks();
+  if (!chat) renderLocks();
   renderDocks(qOpen); easeNeeds(); // Needs attention eases to its new height once all of it (the Blocked list too) is drawn
   if ($('task-dlg').open) renderDialogLive();
   checkNotify(); announceActivity();
@@ -68,4 +85,4 @@ function renderTitle() {
 // The rest is drawn when the tab is shown again (data.js).
 function renderQuiet() { return inPass(() => { renderTitle(); checkNotify(); announceActivity(); }); }
 
-export { render, renderQuiet };
+export { render, renderChat, renderQuiet };

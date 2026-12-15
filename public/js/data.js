@@ -15,7 +15,9 @@ const onRequest = (fn) => { hooks.request.push(fn); };
 const onState = (fn) => { hooks.state.push(fn); };
 // fn(ev): a chat message from the live stream was just added to state.events or state.direct.
 const onEvent = (fn) => { hooks.event.push(fn); };
-// fn(quiet): draw the page from state; quiet in a tab in the background (title, notifications, announcements only).
+// fn(quiet, chat): draw the page from state; quiet in a tab in the background (title, notifications, announcements only).
+// chat: true when all that changed since the last drawing is chat messages from the live stream (render.js then leaves
+// what they can't change as it is).
 const onPaint = (fn) => { hooks.paint.push(fn); };
 
 // A page that held a working token gets a 401: the host rotated the token or started a fresh board.
@@ -244,15 +246,15 @@ function setLoad(f) { load = f; } // tests stub load out (through window, see bo
 // Draw the page from state. A tab in the background only updates its title, desktop notifications and screen-reader
 // announcements, and draws the rest when it is shown again. A drawing error is logged, never taken for a lost connection.
 let behind = false;
-function paint() {
+function paint(chat = false) {
   try {
     behind = document.hidden;
-    for (const fn of hooks.paint) fn(behind);
+    for (const fn of hooks.paint) fn(behind, chat);
   } catch (e) { console.error('The board could not draw itself:', e); }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && behind && state.loaded && !$('app').hidden) paint(); });
 let paintT = 0;
-const schedulePaint = () => { if (!paintT) paintT = setTimeout(() => { paintT = 0; paint(); }, 40); };
+const schedulePaint = () => { if (!paintT) paintT = setTimeout(() => { paintT = 0; paint(true); }, 40); };
 // A burst of events makes one load (at most one every 150ms, and one at a time).
 let reloadTimer = 0;
 const scheduleReload = () => { if (!reloadTimer) reloadTimer = setTimeout(() => { reloadTimer = 0; load(); }, 150); };

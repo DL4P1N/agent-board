@@ -9,7 +9,7 @@ import { ago, clock, fullTime, hue, knownPeople, nameHash, taskById, toast, when
 import { connect, es, esOpen, load, onEvent, onPaint, onRequest, onSignIn, onState, paint, recheck, retrying, setConn, setLoad,
   showGate, unavailable, unavailableStatus } from './data.js';
 import { agentsLine, outlook, setupInfo, teamCapacity } from './derived.js';
-import { render, renderQuiet } from './render.js';
+import { render, renderChat, renderQuiet } from './render.js';
 import { nowSeen, setNowSeen, syncNeeds } from './needs.js';
 import { noteRequest, setTimeKey, tickTime, timeKey } from './topbar.js';
 import { defaultDeadline, fetchExport, inviteText, localInput } from './setup.js';
@@ -27,7 +27,7 @@ onRequest(noteRequest);
 onState(feedOnState);
 onState(checkOverwrites);
 onEvent(feedOnEvent);
-onPaint((quiet) => (quiet ? renderQuiet() : render()));
+onPaint((quiet, chat) => (quiet ? renderQuiet() : chat ? renderChat() : render()));
 
 let started = false;
 // A link's ?name= (state.js): with no name saved, one the server's rule leaves as it is signs in at once (it is saved

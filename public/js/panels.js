@@ -95,8 +95,12 @@ function oApply() {
   if (ui.oDl) placePop('o-dl', 'clock', 400);
   syncNeeds();
   frameSoon();
-  rsSoon(); // the dragged sizes, kept inside the room the folds leave (resize.js)
+  // The dragged sizes, kept inside the room the folds leave (resize.js): when a fold, the Tasks window's state or the view
+  // changed. A panel that changes size for any other reason has them applied by resize.js itself.
+  const rk = `${boardView}|${max && !tOff}|${O_PANELS.map(([w]) => +oOff(w)).join('')}`;
+  if (rk !== rsKey) { rsKey = rk; rsSoon(); }
 }
+let rsKey = '';
 // The top bar's height, for the CSS of what sits under it (the goal popover, and Setup and the Tasks window with 3D on):
 // kept by a ResizeObserver, so nothing measures it while drawing.
 if ('ResizeObserver' in window) new ResizeObserver(([e]) => $('main').style.setProperty('--tb-h', e.target.getBoundingClientRect().height + 'px')).observe($('topbar'));

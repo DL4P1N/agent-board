@@ -170,10 +170,14 @@ function renderAgents(si, qOpen) {
 }
 
 // More rows below the Agents panel's edge: its foot fades, so a cut row reads as "more", not as a fragment.
+// (All three are read before any class changes: a class set between two reads would lay the page out again.)
 function fadeAgents() {
-  const b = $('o-agents'); b.classList.toggle('more-below', b.scrollHeight - b.scrollTop - b.clientHeight > 2); b.classList.toggle('more-above', b.scrollTop > 2);
-  const l = $('l-body'); l.classList.toggle('more-below', l.scrollHeight - l.scrollTop - l.clientHeight > 2);
-  const t = $('tabs'); t.classList.toggle('more-right', t.scrollWidth - t.scrollLeft - t.clientWidth > 2);
+  const b = $('o-agents'), l = $('l-body'), t = $('tabs');
+  const bBelow = b.scrollHeight - b.scrollTop - b.clientHeight > 2, bAbove = b.scrollTop > 2;
+  const lBelow = l.scrollHeight - l.scrollTop - l.clientHeight > 2, tRight = t.scrollWidth - t.scrollLeft - t.clientWidth > 2;
+  b.classList.toggle('more-below', bBelow); b.classList.toggle('more-above', bAbove);
+  l.classList.toggle('more-below', lBelow);
+  t.classList.toggle('more-right', tRight);
 }
 $('o-agents').addEventListener('scroll', fadeAgents, { passive: true });
 $('tabs').addEventListener('scroll', fadeAgents, { passive: true });

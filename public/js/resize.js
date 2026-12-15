@@ -43,29 +43,41 @@ const rect = (e) => e.getBoundingClientRect();
 const folded = (e) => e.classList.contains('folded');
 const rcolPanels = () => ['o-right', 'o-act', 'o-locks'].map($).filter((p) => p.offsetHeight);
 // A length the CSS gives (var(--dock), a min-height such as min(300px, 45%)) in px, measured in place.
-function measure(css, inEl) {
+function probe(css) {
   const p = document.createElement('div');
   p.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;top:0;left:0;width:0';
-  p.style.height = css; inEl.append(p);
-  const v = p.getBoundingClientRect().height; p.remove(); return v;
+  p.style.height = css; return p;
+}
+function measure(css, inEl) { const p = probe(css); inEl.append(p); const v = p.getBoundingClientRect().height; p.remove(); return v; }
+// The lengths range() measures, for every separator at once: Needs attention's largest height and each right-column
+// panel's smallest. Their probes all go in before any is read and stay until done(), so the page is laid out once for
+// all of them and the separators' sizes are read from that same layout (a probe per length, put in and taken out in
+// turn, laid the page out again for each).
+function lengths() {
+  const col = $('o-rcol'), want = [['lefth', getComputedStyle($('o-left')).maxHeight, $('main')], ...['o-right', 'o-act', 'o-locks'].map((id) => [id, getComputedStyle($(id)).minHeight, col])];
+  const ps = want.map(([, css, inEl]) => { const p = probe(css); inEl.append(p); return p; });
+  const L = new Map(want.map(([k], i) => [k, ps[i].getBoundingClientRect().height]));
+  return { L, done: () => { for (const p of ps) p.remove(); } };
 }
 const dockDefault = () => measure('var(--dock)', document.body);
 // The right column's panels, top to the last one's foot.
 const stackH = () => { const col = $('o-rcol'), ps = rcolPanels(); return ps.length ? rect(ps.at(-1)).bottom - rect(col).top : 0; };
 
-// The smallest and largest size a separator's panel can have now, next to the others as they are.
-function range(k) {
+// The smallest and largest size a separator's panel can have now, next to the others as they are. L: the lengths
+// measured already (lengths()), if they were.
+function range(k, L = null) {
   const g = tok('--gutter'), e = tok('--edge'), col = $('o-rcol');
+  const minH = (p) => L?.get(p.id) ?? measure(getComputedStyle(p).minHeight, col);
   if (k === 'left' || k === 'right') {
     const room = rect($('main')).width - 2 * e - 2 * g - CENTRE_MIN;
     const other = rect(k === 'left' ? col : $('o-left')).width;
     return [SIDE_MIN, Math.max(SIDE_MIN, Math.floor(Math.min(SIDE_MAX, room - other)))];
   }
-  if (k === 'lefth') return [LEFT_MIN, Math.max(LEFT_MIN, Math.floor(measure(getComputedStyle($('o-left')).maxHeight, $('main'))))];
+  if (k === 'lefth') return [LEFT_MIN, Math.max(LEFT_MIN, Math.floor(L?.get('lefth') ?? measure(getComputedStyle($('o-left')).maxHeight, $('main'))))];
   if (k === 'rcolh') {
     // Down to every open panel at its smallest (a folded one's title bar), up to the foot.
     const ps = rcolPanels();
-    const lo = ps.reduce((s, p) => s + (folded(p) ? rect(p).height : measure(getComputedStyle(p).minHeight, col)), 0) + Math.max(0, ps.length - 1) * g;
+    const lo = ps.reduce((s, p) => s + (folded(p) ? rect(p).height : minH(p)), 0) + Math.max(0, ps.length - 1) * g;
     const foot = office() ? rect($('main')).bottom : innerHeight;
     const hi = foot - e - rect(col).top;
     return [Math.ceil(lo), Math.max(Math.ceil(lo), Math.floor(hi))];
@@ -73,8 +85,8 @@ function range(k) {
   if (k === 'agents' || k === 'locks') {
     // Activity keeps its minimum (or its title bar, folded) next to the other one as it is.
     const box = $(H[k].box), other = $(k === 'agents' ? 'o-locks' : 'o-right'), act = $('o-act');
-    const lo = Math.ceil(measure(getComputedStyle(box).minHeight, col));
-    const actMin = folded(act) ? rect(act).height : measure(getComputedStyle(act).minHeight, col);
+    const lo = Math.ceil(minH(box));
+    const actMin = folded(act) ? rect(act).height : minH(act);
     const hi = col.clientHeight - (rcolPanels().length - 1) * g - actMin - (other.offsetHeight ? rect(other).height : 0);
     return [lo, Math.max(lo, Math.floor(hi))];
   }
@@ -159,10 +171,12 @@ function rsEnd() {
   if (col.style.getPropertyValue('--rsz-end') !== end) col.style.setProperty('--rsz-end', end);
 }
 if ('ResizeObserver' in window) {
-  // Any panel changing size (the page laid out, a panel opened or folded, the window resized): the right column's foot
-  // follows its panels, and the separators' values and ranges are brought up to date.
-  const ro = new ResizeObserver(() => { if (!endReq) endReq = requestAnimationFrame(() => { endReq = 0; if (WIDE.matches) { rsEnd(); ariaSoon(); } }); });
-  for (const id of ['main', 'o-left', 'o-tasks', 'o-rcol', 'o-right', 'o-act', 'o-locks']) ro.observe($(id));
+  // Any panel changing size (the page laid out, a panel opened or folded, the window resized, the top bar wrapping): the
+  // saved sizes are kept inside the room there is now, the right column's foot follows its panels, and every separator
+  // shown has its value and range (one shown late still gets them). Only then: a redraw that changes no size (a chat
+  // message, most live events) measures nothing here.
+  const ro = new ResizeObserver(() => { if (!endReq) endReq = requestAnimationFrame(() => { endReq = 0; if (WIDE.matches) rsApply(); }); });
+  for (const id of ['main', 'topbar', 'office-view', 'o-left', 'o-tasks', 'o-rcol', 'o-right', 'o-act', 'o-locks']) ro.observe($(id));
 }
 // A separator's value and range (aria-valuenow/min/max). Measuring them takes a layout or two each, so not on every
 // frame of a fold: the one in use (focused, dragged) at once, all of them once the layout has been still for a moment
@@ -174,12 +188,14 @@ const inUse = () => drag?.el || (document.activeElement?.matches?.('.rsz') ? doc
 function ariaSoon() {
   const el = inUse(); if (el) aria(el.dataset.rsz);
   if (steps.el && !steps.hidden) place();
-  clearTimeout(ariaT); ariaT = setTimeout(() => { if (WIDE.matches) for (const k of Object.keys(H)) aria(k); }, 120);
+  clearTimeout(ariaT); ariaT = setTimeout(() => { if (WIDE.matches) ariaAll(); }, 120);
 }
 document.addEventListener('focusin', (ev) => { if (ev.target.matches?.('.rsz')) aria(ev.target.dataset.rsz); });
-function aria(k) {
+// All of them: only attributes are written, so the page is laid out once for all (lengths()).
+function ariaAll() { const { L, done } = lengths(); try { for (const k of Object.keys(H)) aria(k, L); } finally { done(); } }
+function aria(k, L) {
   const el = $(`rsz-${k}`); if (!el?.offsetWidth) return;
-  const [lo, hi] = range(k), now = cur(k);
+  const [lo, hi] = range(k, L), now = cur(k);
   el.setAttribute('aria-valuemin', String(lo)); el.setAttribute('aria-valuemax', String(hi)); el.setAttribute('aria-valuenow', String(now));
   el.setAttribute('aria-valuetext', `${now} pixels ${H[k].axis === 'x' ? 'wide' : 'tall'}`);
 }
