@@ -69,11 +69,20 @@ export function mount(container: HTMLElement, opts: EmbedOptions): OfficeEmbed {
   let active = true;
   let raf = 0;
   let dead = false;
-  // With reduced motion the office stands still: it only animates for a moment after something on it changed.
+  // With reduced motion the office stands still: it only animates for a moment after something on it changed, and is
+  // drawn twice a second meanwhile. Between those it doesn't wake at all (still: a timer to the next draw, not a frame
+  // every vsync); settle() wakes it at once.
   let settleUntil = 0;
+  let still = 0; // the timer while it stands still
   let sig = '';
   let insetKey = '';
-  const settle = (): void => { settleUntil = performance.now() + 1200; };
+  const settle = (): void => {
+    settleUntil = performance.now() + 1200;
+    if (still) { clearTimeout(still); still = 0; raf = requestAnimationFrame(frame); }
+  };
+  // Seen at all: while the page hides the room (the board's sign-in form, a board that is unavailable) or it is out of
+  // the window, nothing is drawn. It goes on, from where it was, once it is in view again.
+  let seen = true;
   const stateSig = (): string => {
     const s = world.state;
     return s.agents.map((a) => `${a.id}:${a.provider}:${a.deskIndex}:${a.pose}:${a.bubble ?? ''}:${a.ownerColor}`).join('|') + '#' + s.tickets.map((t) => t.id + t.status).join(',') + '#' + s.plan.name;
@@ -91,24 +100,34 @@ export function mount(container: HTMLElement, opts: EmbedOptions): OfficeEmbed {
 
   let last = performance.now();
   let FRAME = 1 / 30; // calm, and light on a laptop that also runs the agents: 30 fps is plenty
-  const frame = (now: number): void => {
+  function frame(now: number): void {
     raf = 0;
-    if (dead || !active || !scene.usable) return;
-    raf = requestAnimationFrame(frame);
+    if (dead || !active || !seen || !scene.usable) return;
     const dt = (now - last) / 1000;
+    if (reduced && now >= settleUntil) {
+      // Still: the clock moves on as it would have frame by frame (in steps of a frame), the room is drawn on each half
+      // second with a near-zero step (every pose stays where it is), and it sleeps until the next one.
+      const was = last; last = now;
+      for (let left = Math.min(1, dt); left > 1e-6; left -= FRAME) world.tick(Math.min(FRAME, left));
+      if (Math.floor(now / 500) !== Math.floor(was / 500)) scene.update(world.state, 0.0001);
+      still = window.setTimeout(() => { still = 0; raf = requestAnimationFrame(frame); }, 500 - (now % 500));
+      return;
+    }
+    raf = requestAnimationFrame(frame);
     if (dt < FRAME * 0.9) return;
     last = now;
     const step = Math.min(0.1, dt);
     world.tick(step);
-    if (reduced) {
-      // Still: a near-zero step keeps every pose where it is; a short real step only while something just changed.
-      if (now < settleUntil) scene.update(world.state, step);
-      else if (Math.floor(now / 500) !== Math.floor((now - dt * 1000) / 500)) scene.update(world.state, 0.0001);
-      return;
-    }
+    // With reduced motion, a short real step only while something just changed.
     scene.update(world.state, step);
-  };
-  const run = (): void => { if (!raf && active && !dead && scene.usable) { last = performance.now(); settle(); raf = requestAnimationFrame(frame); } };
+  }
+  const stop = (): void => { if (raf) cancelAnimationFrame(raf); raf = 0; if (still) clearTimeout(still); still = 0; };
+  const run = (): void => { if (!raf && !still && active && seen && !dead && scene.usable) { last = performance.now(); settle(); raf = requestAnimationFrame(frame); } };
+  const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((es) => {
+    seen = es[es.length - 1].isIntersecting;
+    if (seen) run(); else stop();
+  }) : null;
+  io?.observe(container);
   run();
 
   return {
@@ -127,7 +146,7 @@ export function mount(container: HTMLElement, opts: EmbedOptions): OfficeEmbed {
     setActive(on: boolean) {
       if (dead) return;
       active = on;
-      if (on) { scene.resize(); run(); } else if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (on) { scene.resize(); run(); } else stop();
     },
     setFps(fps: number) { FRAME = 1 / Math.max(1, Math.min(30, fps || 30)); },
     select(agent) { if (dead) return; selected = agent; scene.selectAgent(agent); settle(); },
@@ -141,8 +160,8 @@ export function mount(container: HTMLElement, opts: EmbedOptions): OfficeEmbed {
     destroy() {
       if (dead) return;
       dead = true;
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
+      stop();
+      io?.disconnect();
       scene.dispose();
     },
     snapshot: () => JSON.parse(JSON.stringify(world.state)) as SimState,
