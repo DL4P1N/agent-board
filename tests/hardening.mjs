@@ -169,6 +169,16 @@ try {
       });
       check(`join: a board state that is ${label} is refused with a plain message`, /answered at http:\/\/127\.0\.0\.1:\d+, but its answer isn't a board's state/.test(out) && !crashed(out), out.slice(0, 600));
     }
+    // The names check's answer, with holders that aren't a list of objects.
+    for (const holders of ['abc', [null, 7], 5]) {
+      const out = await joinAgainst((req, res) => {
+        if (req.url.startsWith('/api/state')) return send(res, 200, { board: { name: 'B', slug: 'b' }, settings: {}, presence: [], tasks: [], events: [] });
+        if (req.url.startsWith('/api/names/')) return send(res, 200, { taken: true, holders });
+        if (req.url.startsWith('/health')) return send(res, 200, { app: 'agent-board', version: 'x' });
+        send(res, 404, {});
+      });
+      check(`join: a names answer whose holders are ${JSON.stringify(holders)} doesn't crash it`, /"victim" is already on this board/.test(out) && !crashed(out), out.slice(0, 600));
+    }
     // 9 MB with no length given (sent in pieces): join stops reading at 8 MB.
     const big = await joinAgainst((req, res) => {
       if (req.url.startsWith('/api/state')) {

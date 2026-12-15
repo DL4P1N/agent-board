@@ -197,10 +197,12 @@ const nameApi = (n, method = 'GET', body) => fetch(`${url}/api/names/${encodeURI
 const takenOnBoard = async (n) => {
   const j = boardState ? await nameApi(n) : null;
   // The endpoint knows agents and reservations; tasks and posts by that name only show in the state.
-  if (!j || !j.taken) return taken(n);
-  const h = (j.holders || [])[0] || {};
+  if (!isObject(j) || !j.taken) return taken(n);
+  // Only entries that are objects: a broken or hostile server's list could hold anything.
+  const holders = Array.isArray(j.holders) ? j.holders.filter(isObject) : [];
+  const h = holders[0] || {};
   // Only a person on the web board holds it (no agent, no laptop): most likely the one running join.
-  if ((j.holders || []).length && j.holders.every((x) => x.human)) return { where: 'on the web board', person: true };
+  if (holders.length && holders.every((x) => x.human)) return { where: 'on the web board', person: true };
   return { where: h.connected === false ? 'reserved by another laptop; its agent hasn\'t started yet' : printable(h.client).slice(0, 60) || 'an agent' };
 };
 
