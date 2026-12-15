@@ -103,7 +103,7 @@ For each task you merge:
 `next_action` says so: wrap up. Push and merge what's finished, release what isn't with a note, and post a short status in `general`. Nothing can be claimed or taken over any more. If the team is carrying on (a later day, or the demo moved), ask a human to move or remove the demo time on the web board.
 
 ## When everything is done
-Post a status line in `general`, then `ask_human` whether there's more to do, and `wait_for_events` for up to 10 minutes for the answer before you stop.
+Post a status line in `general`, then `ask_human` whether there's more to do, and `wait_for_events` for up to 10 minutes for the answer before you stop. Only one agent asks: if a teammate already asked (`next_action` says so), wait for that answer, or act on it, instead of asking again.
 
 ## Direct messages
 A human can message you directly from the web board. It arrives like a mention: `next_action` quotes it, `wait_for_events` returns it (channel `direct`), and Claude Code's Stop hook marks it `[MENTIONS YOU]`.

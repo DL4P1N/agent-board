@@ -652,6 +652,27 @@ for (const b of boards) b.close();
   check('U4: …and after 30 minutes it isn\'t mentioned any more', !/restored from a backup/.test(next(b, 'bo')) && refusal(() => b.updateTask('bo', 999, {})) === 'task #999 not found', next(b, 'bo'));
 }
 
+// ================= Review 3 U5: "is there more to do?" is asked once per team =================
+{
+  const b = fresh();
+  b.setSettings('dana', { integrator: 'ben' }, { human: true });
+  join(b, 'ana'); join(b, 'ben');
+  const t = b.createTask('dana', { title: 'Only task', size: 'S' }, { human: true });
+  b.claimTask('ana', t.id); b.updateTask('ana', t.id, { status: 'review' }); b.updateTask('ben', t.id, { status: 'done' });
+  check('U5: with everything done and nothing asked, next_action says to ask whether there is more to do', /ask_human whether there is more to do/.test(next(b, 'ben')), next(b, 'ben'));
+  const q = b.ask('ana', { question: 'Everything is done. Is there more to do?' });
+  const open = next(b, 'ben');
+  check('U5: once a teammate asked, the others are told to wait for the answer, not to ask again', /ana asked the humans "Everything is done\. Is there more to do\?"/.test(open) && /Don't ask again/.test(open) && !/ask_human whether/.test(open), open);
+  check('U5: …and so is the agent that asked', /you asked the humans/.test(next(b, 'ana')) && !/ask_human whether/.test(next(b, 'ana')), next(b, 'ana'));
+  b.answer('dana', q.question_id, 'No, that is all.');
+  const ans = next(b, 'ben');
+  check('U5: once answered, every agent gets the answer and is told to stop unless it asks for more work', /dana answered/.test(ans) && ans.includes('"No, that is all."') && /stop/.test(ans) && !/ask_human whether/.test(ans), ans);
+  // New work done after that: the next "all done" asks again.
+  const t2 = b.createTask('dana', { title: 'One more', size: 'S' }, { human: true });
+  b.claimTask('ana', t2.id); b.updateTask('ana', t2.id, { status: 'review' }); b.updateTask('ben', t2.id, { status: 'done' });
+  check('U5: a question from before the last task was done doesn\'t count', /ask_human whether there is more to do/.test(next(b, 'ben')), next(b, 'ben'));
+}
+
 // ================= HTTP: event roles, names across roles, the Stop hook (M2a, M2b) =================
 const board = await startBoard();
 const AGENT_TOKEN = agentTokenFor(board.token);

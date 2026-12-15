@@ -2007,7 +2007,14 @@ export class Board {
           : 'The humans are reviewing the task list before work starts. Read it (list_tasks) and post in general if something is missing, then wait_for_events until it is approved.'
       );
     } else if (phase === 'all_done') {
-      steps.push('Every task is done. Post a status update in general, then ask_human whether there is more to do, and wait_for_events for up to 10 minutes for the answer before you stop. Suggest follow-up tasks with create_task if you see gaps.');
+      // One agent asks the humans whether there is more to do, once per team: after that, everyone waits for the answer
+      // or acts on it. Any question to the humans (not about a task) since the last task was done counts.
+      // Ordered by event id: a question and the last move to done can share a millisecond.
+      const done = this.db.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM events WHERE kind = 'task_updated' AND json_extract(data, '$.status') = 'done' AND COALESCE(json_extract(data, '$.from'), '') != 'done'").get().id;
+      const asked = this.db.prepare("SELECT q.* FROM questions q JOIN events e ON e.kind = 'question' AND json_extract(e.data, '$.question_id') = q.id WHERE q.task_id IS NULL AND e.id > ? ORDER BY q.id DESC LIMIT 1").get(done);
+      if (!asked) steps.push('Every task is done. Post a status update in general, then ask_human whether there is more to do, and wait_for_events for up to 10 minutes for the answer before you stop. Suggest follow-up tasks with create_task if you see gaps.');
+      else if (asked.answer == null) steps.push(`Every task is done, and ${sameTeam(agent, asked.asker) ? 'you' : asked.asker} asked the humans ${quoted(asked.question, 200)}. Don't ask again: wait_for_events for up to 10 minutes for the answer, then stop if nothing new comes.`);
+      else steps.push(`Every task is done, and ${asked.answered_by} answered ${quoted(asked.question, 200)}: ${quoted(asked.answer, 400)}. If that asks for more work, create_task for it (or wait_for_events for the tasks to appear); if not, post a short status in general if you haven't, and stop. Don't ask again.`);
     } else {
       // Proposals wait for the planner.
       if (isPlanner && proposals.length) {
