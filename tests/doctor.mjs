@@ -113,5 +113,41 @@ check('JOIN-14: a rejected token says it changed (rotated or a new board) and to
   check('a board whose /api/state fails is not reported reachable', d5.status === 1 && !/reachable at/.test(d5.out) && /500/.test(d5.out), `${d5.status} ${d5.out}`);
 }
 
+// ---- answers that aren't a board's (wrong JSON shapes, too big, not JSON): a plain line each, no stack trace ----
+{
+  const health = await (await fetch(`${board.base}/health`)).text();
+  let answer = () => {};
+  const fake = http.createServer((req, res) => answer(req, res));
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const fakeUrl = `http://127.0.0.1:${fake.address().port}`;
+  const cfg6 = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  cfg6.url = fakeUrl; for (const a of cfg6.agents) { a.url = fakeUrl; a.token = TOKEN; }
+  fs.writeFileSync(cfgPath, JSON.stringify(cfg6));
+  const run = () => new Promise((resolve) => {
+    const c = spawn(process.execPath, [path.join(ROOT, 'scripts', 'doctor.mjs')], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
+    c.on('close', (status) => resolve({ status, out }));
+  });
+  const json = (res, text) => { res.setHeader('Content-Type', 'application/json'); res.end(text); };
+  const crashed = (out) => /TypeError|SyntaxError|at .*doctor\.mjs|node:internal/.test(out);
+  answer = (req, res) => json(res, req.url === '/health' ? 'null' : '{}');
+  const d6 = await run();
+  check('doctor: a /health answer of null is not a board, said plainly', d6.status === 1 && /its \/health answer isn't a board's/.test(d6.out) && !crashed(d6.out), d6.out);
+  // 9 MB with no length given (sent in pieces): doctor stops reading at 8 MB.
+  answer = (req, res) => {
+    if (req.url === '/health') return json(res, health);
+    res.setHeader('Content-Type', 'application/json');
+    const piece = Buffer.alloc(1024 * 1024, 0x20);
+    for (let i = 0; i < 9; i++) res.write(piece);
+    res.end('{}');
+  };
+  const d7 = await run();
+  check('doctor: a board answer larger than 8 MB is refused, said plainly', d7.status === 1 && /answered, but its answer is larger than 8 MB/.test(d7.out) && !/reachable at/.test(d7.out) && !crashed(d7.out), d7.out);
+  answer = (req, res) => (req.url === '/health' ? json(res, health) : json(res, '\x1b[2J{'));
+  const d8 = await run();
+  check('doctor: a board answer that isn\'t JSON is refused, said plainly', d8.status === 1 && /answered, but its answer isn't JSON/.test(d8.out) && !/\x1b/.test(d8.out) && !crashed(d8.out), d8.out);
+  fake.close();
+}
+
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
 await finish(R, { board });

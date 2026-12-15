@@ -158,7 +158,28 @@ try {
       if (req.url.startsWith('/api/state')) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('\x1b[2J\x1b[H\x1b]0;PWNED\x07{'); }
       send(res, 404, {});
     });
-    check('S8: join\'s error for a board answer that isn\'t JSON has no control characters', /board at http:\/\/127\.0\.0\.1:\d+/.test(garbled) && !ctrlAt(garbled), ctrlAt(garbled) || garbled.slice(0, 400));
+    check('S8: join\'s error for a board answer that isn\'t JSON has no control characters', /answered at http:\/\/127\.0\.0\.1:\d+/.test(garbled) && !ctrlAt(garbled), ctrlAt(garbled) || garbled.slice(0, 400));
+    // Wrong JSON shapes (a hostile or broken server) end join with a plain line, not a TypeError and a stack trace.
+    const crashed = (out) => /TypeError|SyntaxError|at .*join\.mjs|node:internal|Assertion failed/.test(out);
+    for (const [label, body] of [['null', 'null'], ['a list', '[]'], ['presence as text', JSON.stringify({ board: { name: 'x' }, settings: {}, presence: 'zzz', tasks: 5 })], ['null in the presence list', JSON.stringify({ board: { name: 'x' }, settings: {}, presence: [null, 7] })], ['a goal that is an object', JSON.stringify({ board: { name: 'x' }, settings: { goal: { x: 1 } } })]]) {
+      const out = await joinAgainst((req, res) => {
+        if (req.url.startsWith('/api/state')) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(body); }
+        if (req.url.startsWith('/health')) return send(res, 200, { app: 'agent-board', version: 'x' });
+        send(res, 404, {});
+      });
+      check(`join: a board state that is ${label} is refused with a plain message`, /answered at http:\/\/127\.0\.0\.1:\d+, but its answer isn't a board's state/.test(out) && !crashed(out), out.slice(0, 600));
+    }
+    // 9 MB with no length given (sent in pieces): join stops reading at 8 MB.
+    const big = await joinAgainst((req, res) => {
+      if (req.url.startsWith('/api/state')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        const piece = Buffer.alloc(1024 * 1024, 0x20);
+        for (let i = 0; i < 9; i++) res.write(piece);
+        return res.end('{}');
+      }
+      send(res, 404, {});
+    });
+    check('join: a board state larger than 8 MB is refused with a plain message', /but its answer is larger than 8 MB/.test(big) && !crashed(big), big.slice(0, 600));
     // The Stop hook prints a failed request's error text, which is the server's.
     const fake = http.createServer((req, res) => { res.writeHead(500); res.end('\x1b]0;PWNED\x07\x1b[2Jfake text from the board'); });
     await new Promise((r) => fake.listen(0, '127.0.0.1', r));

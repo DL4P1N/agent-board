@@ -35,7 +35,7 @@ import { onPath, runSync } from './lib/run.mjs';
 import { parseJsonc, isPlainJson } from './lib/jsonc.mjs';
 import { agentTokenFor, writeTokenFile } from '../src/tokens.js';
 import { isRepoUrl, printable } from '../src/repo-url.js';
-import { movedTo } from './lib/http.mjs';
+import { AnswerError, MB, isObject, movedTo, readJson } from './lib/http.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEMPLATES = path.join(ROOT, 'templates');
@@ -114,9 +114,13 @@ try {
   const r = await fetch(`${url}/api/state`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
   if (r.status === 401) fail('The board rejected the token: the token changed (the host rotated it, or started a fresh board). Ask the host for the new join command (web board → Setup → step 1) and run it.');
   // 409: this is the plain address, and the board behind the token moved to its own /b/<name> address.
-  if (r.status === 409) { const m = await r.json().catch(() => ({})); const to = movedTo(m) || '/b/<name>'; fail(`This join command uses the plain board address, but that board is now at ${url}${to}. Copy the new join command from the web board (or use --url ${url}${to}).`); }
+  if (r.status === 409) { const m = await readJson(r).catch(() => ({})); const to = movedTo(m) || '/b/<name>'; fail(`This join command uses the plain board address, but that board is now at ${url}${to}. Copy the new join command from the web board (or use --url ${url}${to}).`); }
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  boardState = await r.json();
+  // The whole board (every task, the last 200 events, direct messages): a big board's answer can pass 1 MB.
+  const state = await readJson(r, 8 * MB);
+  const problem = stateProblem(state);
+  if (problem) throw new AnswerError(`its answer isn't a board's state (${problem})`);
+  boardState = state;
   // Everything the board says is printed without control characters (a hostile board, or a goal an agent set, could
   // carry terminal escapes: a fake line, a hidden link, a cleared screen).
   const goal = printable(boardState.settings?.goal);
@@ -126,7 +130,8 @@ try {
   const why = `${e.cause?.code || ''} ${e.cause?.message || ''} ${e.message}`;
   const httpOnly = url.startsWith('https://') && /WRONG_VERSION_NUMBER|wrong version number|EPROTO/i.test(why);
   if (httpOnly) bad(`This board uses http, not https. Try:  --url ${url.replace(/^https:/, 'http:')}`);
-  // The error can quote the server's answer (a JSON parse error does): printed without control characters.
+  else if (e instanceof AnswerError) bad(`Something answered at ${url}, but ${e.message}. Is that the board's address?`);
+  // The error may carry the server's text: printed without control characters.
   else bad(`Can't reach the board at ${url} (${printable(e.cause?.code || e.message).slice(0, 200)}).`);
   if (!args.offline) {
     if (!httpOnly) console.error('  Check the address. Is the host\'s npm start window still open? Same wifi (or Tailscale)? Then run this again.');
@@ -141,10 +146,12 @@ try {
 const interactive = (process.stdin.isTTY || process.env.AGENT_BOARD_JOIN_ASK === '1' || process.env.CLAUDE_BOARD_JOIN_ASK === '1') && !args.yes;
 const rl = interactive ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null;
 // The input ending (Ctrl+D, a closed pipe) at a question stops join cleanly; without this the question never settles and Node prints a warning.
-const inputEnded = rl && new Promise((resolve) => rl.once('close', () => resolve(null)));
+// It can end before a question is asked (a pipe that closed early): then readline refuses to ask, with a stack trace.
+let inputClosed = false;
+const inputEnded = rl && new Promise((resolve) => rl.once('close', () => { inputClosed = true; resolve(null); }));
 const ask = async (q, def) => {
   if (!rl) return def;
-  const a = await Promise.race([rl.question(`${q}${def ? ` [${def}]` : ''}: `), inputEnded]);
+  const a = inputClosed ? null : await Promise.race([rl.question(`${q}${def ? ` [${def}]` : ''}: `), inputEnded]);
   if (a === null) { console.error('\n  ✗ The input ended before every question was answered. Nothing was set up. Run join again, or give the answers as options (see the usage line above).'); process.exit(1); }
   return a.trim() || def;
 };
@@ -184,7 +191,7 @@ const taken = (n) => {
 const nameApi = (n, method = 'GET', body) => fetch(`${url}/api/names/${encodeURIComponent(n)}${method === 'GET' ? `?laptop=${laptopId}` : ''}`, {
   method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
   body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(4000),
-}).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+}).then((r) => (r.ok ? readJson(r) : null)).catch(() => null);
 const takenOnBoard = async (n) => {
   const j = boardState ? await nameApi(n) : null;
   // The endpoint knows agents and reservations; tasks and posts by that name only show in the state.
@@ -764,6 +771,17 @@ function readConfig(p, dir) {
 function writeJson(p, obj) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   writeTokenFile(p, JSON.stringify(obj, null, 2) + '\n');
+}
+// What makes the board's /api/state answer unusable here ('' when nothing): join reads these fields, and a wrong type
+// (text where a list belongs, null in the list of tasks) would end it with a TypeError and a stack trace.
+function stateProblem(s) {
+  if (!isObject(s)) return 'not an object';
+  for (const k of ['board', 'settings']) if (s[k] != null && !isObject(s[k])) return `${k} isn't an object`;
+  for (const k of ['presence', 'tasks', 'events']) if (s[k] != null && !(Array.isArray(s[k]) && s[k].every(isObject))) return `${k} isn't a list of objects`;
+  for (const [o, k] of [['board', 'name'], ['board', 'slug'], ['settings', 'goal'], ['settings', 'repo']]) {
+    if (s[o]?.[k] != null && typeof s[o][k] !== 'string') return `${o}.${k} isn't text`;
+  }
+  return '';
 }
 function ok(msg) { console.log(`  ✓ ${msg}`); }
 function bad(msg) { console.error(`  ✗ ${msg}`); }

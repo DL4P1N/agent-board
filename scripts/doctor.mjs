@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { onPath, runSync } from './lib/run.mjs';
 import { parseJsonc } from './lib/jsonc.mjs';
 import { printable } from '../src/repo-url.js';
-import { movedTo } from './lib/http.mjs';
+import { AnswerError, MB, isObject, movedTo, readJson } from './lib/http.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // What join set up on this laptop: ~/.agent-board.json. Laptops that joined before the rename to Agent Board
@@ -79,14 +79,22 @@ export async function runDoctor({ header = true } = {}) {
     try {
       // /health is answered once for the whole server, at its root (not under /b/<board>).
       const r = await getBoard(`${url.replace(/\/b\/[^/]+$/, '')}/health`, () => ({ signal: AbortSignal.timeout(4000) }));
-      health = await r.json();
-      // What the board says is printed without control characters (no terminal escapes from a hostile board).
-      if (health && typeof health === 'object' && health.version) health.version = printable(health.version).slice(0, 40);
+      health = await readJson(r);
     } catch (e) {
-      bad(`can't reach the board at ${url} (${printable(e.cause?.code || e.message).slice(0, 200)})`,
-        'Is the host\'s `npm start` window still open? Same wifi (or both on Tailscale)? On the host, allow Node through the firewall.');
+      if (e instanceof AnswerError) bad(`something answered at ${url}, but ${e.message}`, 'Check the address with the host: is it the board\'s?');
+      else {
+        bad(`can't reach the board at ${url} (${printable(e.cause?.code || e.message).slice(0, 200)})`,
+          'Is the host\'s `npm start` window still open? Same wifi (or both on Tailscale)? On the host, allow Node through the firewall.');
+      }
       return b;
     }
+    // Not an object ("null", a list): not a board's answer, and reading it would end doctor with a TypeError.
+    if (!isObject(health)) {
+      bad(`something answered at ${url}, but its /health answer isn't a board's`, 'Check the address with the host: is it the board\'s?');
+      return b;
+    }
+    // What the board says is printed without control characters (no terminal escapes from a hostile board).
+    if (health.version) health.version = printable(health.version).slice(0, 40);
     b.outdated = !health.version;
     if (b.outdated) {
       bad('the board server runs an old version of Agent Board.', 'Host: git pull in the agent-board folder, then close the npm start window (Ctrl+C) and run npm start again.');
@@ -99,7 +107,7 @@ export async function runDoctor({ header = true } = {}) {
       return b;
     }
     if (st?.status === 409) {
-      const m = await st.json().catch(() => ({}));
+      const m = await readJson(st).catch(() => ({}));
       const to = movedTo(m) || '/b/<name>';
       bad(`Your tools point at the plain board address, but that board is now at ${url}${to}.`, `Re-run join with the new command from the web board (--url ${url}${to}).`);
       return b;
@@ -117,7 +125,15 @@ export async function runDoctor({ header = true } = {}) {
       bad(`the board at ${url} didn't answer (${st ? `HTTP ${st.status}` : 'no reply in time'}).`, 'Ask the host to check the npm start window for errors; if it shows none, run doctor again in a minute.');
       return b;
     }
-    try { const s = await st.json(); b.name = printable(s?.board?.name || s?.board?.slug).slice(0, 80) || null; } catch {}
+    // The whole board (every task, the last 200 events, direct messages): a big board's answer can pass 1 MB.
+    try {
+      const s = await readJson(st, 8 * MB);
+      const name = [s?.board?.name, s?.board?.slug].find((x) => typeof x === 'string' && x);
+      b.name = name ? printable(name).slice(0, 80) || null : null;
+    } catch (e) {
+      bad(`the board at ${url} answered, but ${e instanceof AnswerError ? e.message : 'its answer could not be read'}.`, 'Ask the host to check the npm start window for errors; if it shows none, run doctor again in a minute.');
+      return b;
+    }
     ok(`board${b.name ? ` "${b.name}"` : ''} reachable at ${url}`);
     b.ok = true;
     return b;
@@ -142,7 +158,7 @@ export async function runDoctor({ header = true } = {}) {
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
         signal: AbortSignal.timeout(5000),
       });
-      tools = (await r.json()).result?.tools?.map((t) => t.name) || [];
+      tools = (await readJson(r)).result?.tools?.map((t) => t.name) || [];
     } catch {}
     if (!tools.length) bad('    the board did not answer as this agent', 'Run npm run join again.');
     else if (!tools.includes('get_playbook')) { if (!outdated) bad('    the board server is outdated (no get_playbook tool)', 'Host: git pull in the agent-board folder; the board reloads by itself (or restart npm start).'); }
