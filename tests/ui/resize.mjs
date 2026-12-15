@@ -62,7 +62,18 @@ async function load(page, view, reload = false) {
   // Toasts (the "on the board as you" one on load) aren't this suite's: one over the Tasks panel's foot would take the drag.
   await page.addStyleTag({ content: '#toasts { display: none !important; }' });
   await page.evaluate(() => document.fonts.ready.then(() => {}));
-  await settle(page);
+  await settle(page); await steady(page);
+}
+// Waits for a still page: frames drawn (a busy machine draws few) and the panels in the same place for a few checks
+// in a row (fonts, the agents' rows and the cards land after the page's load).
+async function steady(page) {
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await page.evaluate(() => { window.__still = { s: '', n: 0 }; });
+  await until(page, () => {
+    const s = ['o-left', 'o-rcol', 'o-right', 'o-act', 'o-locks', 'o-tasks', 'topbar'].map((id) => { const b = document.getElementById(id).getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(); }).join('|');
+    const w = window.__still; if (w.s === s) w.n++; else { w.s = s; w.n = 0; }
+    return w.n >= 3;
+  }, null, 10000);
 }
 async function block(name, fn) { try { await fn(); } catch (e) { check(name, false, 'threw: ' + e.message.split('\n')[0]); } }
 const close = (page) => page.browserContext().close();
@@ -92,19 +103,28 @@ try {
     const p = await open({ w: 1440, h: 900 });
     const s = await shown(p);
     check('1440, 3D off: separators on the side columns\' inner edges and feet, between Agents and Activity and on the Tasks panel\'s foot (none on folded File locks)', ['left', 'lefth', 'right', 'rcolh', 'agents', 'tasks'].every((k) => s.includes(k)) && !s.includes('locks'), s.join(','));
-    // Each scrolled into view first: with taller cards (Linux fonts) the Tasks panel's foot is under the window's.
+    // Values set for every separator shown once the page is still, without focusing any (a screen reader's reading
+    // cursor reaches them unfocused): waited for, they are set a moment after the last change of size.
+    const valued = await until(p, () => [...document.querySelectorAll('.rsz')].filter((e) => e.offsetWidth).every((e) => ['aria-valuenow', 'aria-valuemin', 'aria-valuemax'].every((n) => e.hasAttribute(n))), null, 5000);
+    check('each shown has aria-valuenow/min/max once the page is still, unfocused', valued);
+    // Then each focused (as the keyboard reaches it), scrolled into view first: with taller cards (Linux fonts) the
+    // Tasks panel's foot is under the window's. Its value is its panel's size as it is now.
     const a = await p.evaluate(() => [...document.querySelectorAll('.rsz')].filter((e) => e.offsetWidth).map((e) => {
-      e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      const b = e.getBoundingClientRect(), before = getComputedStyle(e, '::before'), x = e.getAttribute('aria-orientation') === 'vertical';
-      return { k: e.dataset.rsz, role: e.getAttribute('role'), label: e.getAttribute('aria-label'), o: e.getAttribute('aria-orientation'), tab: e.tabIndex, now: e.getAttribute('aria-valuenow'), min: e.getAttribute('aria-valuemin'), max: e.getAttribute('aria-valuemax'),
-        hit: Math.round(x ? b.width : b.height), ink: before.opacity, at: document.elementFromPoint(b.left + b.width / 2, b.top + Math.min(b.height / 2, 100)) === e };
+      e.scrollIntoView({ block: 'nearest', inline: 'nearest' }); const ink = getComputedStyle(e, '::before').opacity; e.focus({ preventScroll: true });
+      const r = (id) => document.getElementById(id).getBoundingClientRect();
+      const ps = ['o-right', 'o-act', 'o-locks'].filter((id) => document.getElementById(id).offsetHeight);
+      const size = { left: r('o-left').width, right: r('o-rcol').width, lefth: r('o-left').height, rcolh: r(ps.at(-1)).bottom - r('o-rcol').top, agents: r('o-right').height, locks: r('o-locks').height, tasks: r('o-tasks').height }[e.dataset.rsz];
+      const b = e.getBoundingClientRect(), x = e.getAttribute('aria-orientation') === 'vertical';
+      const v = { ink, k: e.dataset.rsz, role: e.getAttribute('role'), label: e.getAttribute('aria-label'), o: e.getAttribute('aria-orientation'), tab: e.tabIndex, now: e.getAttribute('aria-valuenow'), min: e.getAttribute('aria-valuemin'), max: e.getAttribute('aria-valuemax'), size: Math.round(size),
+        hit: Math.round(x ? b.width : b.height), at: document.elementFromPoint(b.left + b.width / 2, b.top + Math.min(b.height / 2, 100)) === e };
+      e.blur(); return v;
     }));
-    await p.evaluate(() => scrollTo(0, 0));
-    check('each is role="separator" with a label, an orientation, a Tab stop and aria-valuenow/min/max', a.every((e) => e.role === 'separator' && e.label && /^(vertical|horizontal)$/.test(e.o) && e.tab === 0 && [e.now, e.min, e.max].every((v) => v !== null && Number.isFinite(Number(v))) && Number(e.min) <= Number(e.now) && Number(e.now) <= Number(e.max)), JSON.stringify(a));
+    await p.evaluate(() => scrollTo(0, 0)); await steady(p);
+    check('each is role="separator" with a label, an orientation, a Tab stop and aria-valuenow/min/max, focused: its panel\'s size now, inside its range', a.every((e) => e.role === 'separator' && e.label && /^(vertical|horizontal)$/.test(e.o) && e.tab === 0 && [e.now, e.min, e.max].every((v) => v !== null && Number.isFinite(Number(v))) && Number(e.min) <= Number(e.now) && Number(e.now) <= Number(e.max) && Math.abs(Number(e.now) - e.size) <= 1), JSON.stringify(a));
     check('each is a 24px target (across its edge) and on top there, and nothing is drawn until hovered or focused', a.every((e) => e.hit >= 24 && e.at && e.ink === '0'), JSON.stringify(a.map((e) => [e.k, e.hit, e.at, e.ink])));
     const g0 = await geo(p);
     check('nothing saved: no width or height is set (the layout is the CSS\'s own)', !g0.vars[0] && !g0.vars[1] && !g0.sized.length && !Object.keys(g0.saved).length, JSON.stringify(g0));
-    const hide = await p.addStyleTag({ content: '.rsz { display: none !important; }' }); await sleep(50);
+    const hide = await p.addStyleTag({ content: '.rsz { display: none !important; }' }); await steady(p);
     const g1 = await geo(p);
     const same = ['left', 'rcol', 'right', 'act', 'locks', 'tasks', 'topbar'].every((k) => JSON.stringify(g0[k]) === JSON.stringify(g1[k]));
     check('the separators take no room: every panel in the same place with them taken out', same, JSON.stringify({ with: g0.act, without: g1.act }));

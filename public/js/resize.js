@@ -119,7 +119,7 @@ function rsApply() {
     for (const k of ['lefth', 'rcolh', 'agents', 'locks', 'tasks']) one(k);
     if (can) fitRcol();
   }
-  if (can) { rsEnd(); for (const k of Object.keys(H)) aria(k); }
+  if (can) { rsEnd(); ariaSoon(); }
 }
 // Sized Agents and File locks are exactly their height (they don't shrink with the column): when the column has less
 // room than they and Activity's minimum need, File locks gives way first, then Agents, each down to its own minimum
@@ -151,10 +151,21 @@ function rsEnd() {
 }
 if ('ResizeObserver' in window) {
   // Any panel changing size (the page laid out, a panel opened or folded, the window resized): the right column's foot
-  // follows its panels, and every separator shown has its value and range (one shown late still gets them).
-  const ro = new ResizeObserver(() => { if (!endReq) endReq = requestAnimationFrame(() => { endReq = 0; if (WIDE.matches) { rsEnd(); for (const k of Object.keys(H)) aria(k); } }); });
+  // follows its panels, and the separators' values and ranges are brought up to date.
+  const ro = new ResizeObserver(() => { if (!endReq) endReq = requestAnimationFrame(() => { endReq = 0; if (WIDE.matches) { rsEnd(); ariaSoon(); } }); });
   for (const id of ['main', 'o-left', 'o-tasks', 'o-rcol', 'o-right', 'o-act', 'o-locks']) ro.observe($(id));
 }
+// A separator's value and range (aria-valuenow/min/max). Measuring them takes a layout or two each, so not on every
+// frame of a fold: the one in use (focused, dragged) at once, all of them once the layout has been still for a moment
+// (a timer, not a frame: it runs on a busy machine drawing few frames too), and each again as it gets focus (a
+// keyboard user always reaches one with its value; the page starts hidden, before the sign-in, with none).
+let ariaT = 0;
+const inUse = () => drag?.el || (document.activeElement?.matches?.('.rsz') ? document.activeElement : null);
+function ariaSoon() {
+  const el = inUse(); if (el) aria(el.dataset.rsz);
+  clearTimeout(ariaT); ariaT = setTimeout(() => { if (WIDE.matches) for (const k of Object.keys(H)) aria(k); }, 120);
+}
+document.addEventListener('focusin', (ev) => { if (ev.target.matches?.('.rsz')) aria(ev.target.dataset.rsz); });
 function aria(k) {
   const el = $(`rsz-${k}`); if (!el?.offsetWidth) return;
   const [lo, hi] = range(k), now = cur(k);
