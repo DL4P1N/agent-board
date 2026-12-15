@@ -210,6 +210,38 @@ try {
   const goes = await until(page, () => !document.querySelector('#toasts .toast:not(.out) button[aria-keyshortcuts="F8"]'), undefined, 3000);
   check('"Correct it" names F8 and stays past its 8 s while focus is in the questions, then goes once focus leaves', !!ct && ct.text === 'Correct it (F8)' && ct.kb === ' (F8)' && ct.inQ && stays.toast && stays.inQ && goes, JSON.stringify({ qa, ct, stays, goes }));
 
+  // Focus comes back to what opened it after Esc: Setup, the Goal, Demo and Roles popovers, Ctrl+K (from a card),
+  // a card's Move… menu and New task. (All right at the 2026-12-15 review: these lock it in.)
+  const focusId = () => page.evaluate(() => { const e = document.activeElement; return e === document.body ? 'body' : e.dataset.fk || e.id || e.tagName; });
+  const fb = [];
+  if (await page.evaluate(() => !$('setup').hidden)) { await page.click('[data-fk="s-open"]'); await until(page, () => $('setup').hidden); }
+  await page.focus('[data-fk="s-open"]'); await page.keyboard.press('Enter');
+  const suOpen = await until(page, () => !$('setup').hidden);
+  await page.keyboard.press('Escape'); await until(page, () => $('setup').hidden);
+  fb.push(['Setup', suOpen && await page.evaluate(() => $('setup').hidden), await focusId(), 's-open']);
+  for (const [what, id, fk] of [['the Goal popover', 'goal-btn', 'tb-goal'], ['the Demo popover', 'clock', 'tb-clock'], ['the Roles popover', 'roles-btn', 'tb-roles']]) {
+    await page.focus('#' + id); await page.keyboard.press('Enter');
+    const pop = await until(page, () => [...document.querySelectorAll('.o-pop')].some((x) => !x.hidden));
+    await page.keyboard.press('Escape'); await until(page, () => ![...document.querySelectorAll('.o-pop')].some((x) => !x.hidden));
+    fb.push([what, pop, await focusId(), fk]);
+  }
+  const kc = openCol[0];
+  await page.focus(`.card[data-id="${kc}"]`);
+  await page.keyboard.down('Control'); await page.keyboard.press('k'); await page.keyboard.up('Control');
+  const palOpen = await until(page, () => $('pal-in') && document.activeElement === $('pal-in'));
+  await page.keyboard.press('Escape'); await until(page, () => document.activeElement !== $('pal-in'));
+  fb.push(['Ctrl+K', palOpen, await focusId(), `card-${kc}`]);
+  await page.focus(`[data-move="${kc}"]`); await page.keyboard.press('Enter');
+  const mvOpen = await until(page, (id) => !!document.querySelector(`.card[data-id="${id}"] .mvmenu`), kc);
+  await page.keyboard.press('Escape'); await until(page, () => !document.querySelector('.mvmenu'));
+  fb.push(['Move…', mvOpen, await focusId(), `mv-${kc}`]);
+  await page.focus('#new-task-btn'); await page.keyboard.press('Enter');
+  const ntOpen = await until(page, () => $('task-dlg').open);
+  await page.keyboard.press('Escape'); await until(page, () => !$('task-dlg').open);
+  await sleep(100); // the dialog puts focus back after its close event
+  fb.push(['New task', ntOpen, await focusId(), 'new-task-btn']);
+  for (const [what, opened, got, want] of fb) check(`Esc from ${what} brings focus back to what opened it`, opened && got === want, JSON.stringify({ opened, got, want }));
+
   // ---- Accessibility lows of the 2026-11-24 real-use review ----
   // A long title opens showing its start.
   const longT = await rest(board, 'dana', '/tasks', 'POST', { title: 'A very long task title that keeps going on and on about the voting widget and its leaderboard and the rate limit and the colours, until it ends HERE' });
