@@ -251,7 +251,9 @@ try {
   // and closes the same way back: Setup stays where it was, covered from the bottom up as the board and the page's foot
   // slide back up, never a gap above the board.
   await sleep(400);
-  const sOpen = await page.evaluate(async () => { document.querySelector('[data-fk="s-open"]').click(); const a = $('setup').getAnimations().map((x) => x.id || x.transitionProperty); await new Promise((r) => setTimeout(r, 500)); return a; });
+  // Then, once that motion has ended (not after a fixed 500 ms: a busy machine was still running it, and its glides were
+  // counted as the step's), a step opens.
+  const sOpen = await page.evaluate(async () => { document.querySelector('[data-fk="s-open"]').click(); const a = $('setup').getAnimations().map((x) => x.id || x.transitionProperty); for (const t0 = performance.now(); document.getAnimations().some((x) => x.id === 'glide') && performance.now() - t0 < 3000;) await new Promise((r) => requestAnimationFrame(r)); return a; });
   const stepSnap = await page.evaluate(() => { const h = [...document.querySelectorAll('#setup .step-h')].find((b) => b.getAttribute('aria-expanded') === 'false'); if (!h) return 'no closed step'; h.click(); return document.getAnimations().filter((a) => a.constructor.name === 'Animation').length; });
   check('3D off: a Setup step opens at once (no fade or glide inside the panel, like an agent\'s details)', stepSnap === 0, String(stepSnap));
   const sClose = await page.evaluate(async () => {
