@@ -228,7 +228,8 @@ try {
   const page2 = await browser.newPage(); watch(page2); await signIn(page2);
   await page2.goto(board.base + '/'); await page2.waitForSelector('#o-act'); await sleep(600);
   await page.bringToFront(); await page.click('[data-o-fold="act"]'); await sleep(500);
-  check('J11 folding Activity in one tab folds it in the other too', await page2.evaluate(() => $('o-act').classList.contains('folded')));
+  // The other tab hears of it through a storage event, which a busy machine can deliver after the 500 ms above.
+  check('J11 folding Activity in one tab folds it in the other too', await until(page2, () => $('o-act').classList.contains('folded')));
   await page.click('#o-act > .o-head h2'); await sleep(400);
   check('M9 a click on a folded title bar opens it, focus on its fold button', await page.evaluate(() => !$('o-act').classList.contains('folded') && document.activeElement?.dataset.oFold === 'act'), await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80)));
   await page2.close();
