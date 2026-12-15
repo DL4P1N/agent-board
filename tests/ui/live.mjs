@@ -189,13 +189,13 @@ try {
 
   // ---- A12 / A13: semantics ----
   const sem = await page.evaluate(() => ({
-    nowH: document.querySelector('#now .nl')?.tagName, qH: $('q-h')?.tagName, msgRole: $('msg').getAttribute('role'),
+    nowH: document.querySelector('#now .nl')?.tagName, qH: $('q-h')?.tagName, msgRole: $('msg').getAttribute('role'), msgExp: $('msg').getAttribute('aria-expanded'),
     tabs: $('tabs').getAttribute('role') === 'group' && !!$('tabs').getAttribute('aria-label'),
     regions: document.querySelectorAll('#board .col[role="region"]').length, colH: document.querySelector('#col-open h3')?.textContent.replace(/\s+/g, ' ').trim(),
     down: $('downbar')?.getAttribute('role') || '',
   }));
   check('A12 headings: What to do now and the questions are h3 under Needs attention', sem.nowH === 'H3' && sem.qH === 'H3', JSON.stringify(sem));
-  check('A12 the message box is a plain textbox; the Activity filters are a labelled group; columns aren\'t regions', !sem.msgRole && sem.tabs && sem.regions === 0, JSON.stringify(sem));
+  check('A12 the message box is a text box with an @ list (combobox, collapsed); the Activity filters are a labelled group; columns aren\'t regions', sem.msgRole === 'combobox' && sem.msgExp === 'false' && sem.tabs && sem.regions === 0, JSON.stringify(sem));
   check('A12 a column heading reads "Open, N tasks" (not "Open5")', /^Open, \d+ tasks?/.test(sem.colH), sem.colH);
   check('A13 a lost connection is announced once (the down bar isn\'t an alert too)', sem.down !== 'alert', sem.down);
 

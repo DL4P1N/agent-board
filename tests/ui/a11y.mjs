@@ -169,6 +169,16 @@ try {
   check('the hidden Open button (focused as a screen reader would) rings its card and opens the task', obOpen && obRing !== 'none', obRing);
   await page.keyboard.press('Escape'); await until(page, () => !$('task-dlg').open);
 
+  // The chat box is a combobox for the @ names: expanded (with the picked name active) only while the list shows.
+  const cbx = () => page.evaluate(() => { const m = $('msg'); return { role: m.getAttribute('role'), exp: m.getAttribute('aria-expanded'), ctl: m.getAttribute('aria-controls'), act: m.getAttribute('aria-activedescendant'), list: !$('msg-ac').hidden, lb: $('msg-ac').getAttribute('role') }; });
+  await page.focus('#msg'); const c0 = await cbx();
+  await page.keyboard.type('@'); await until(page, () => !$('msg-ac').hidden);
+  await page.keyboard.press('ArrowDown'); const c1 = await cbx();
+  const c1ok = c1.act && await page.evaluate((id) => document.getElementById(id)?.getAttribute('aria-selected') === 'true', c1.act);
+  await page.keyboard.press('Escape'); await until(page, () => $('msg-ac').hidden); const c2 = await cbx();
+  await page.evaluate(() => { $('msg').value = ''; $('msg').blur(); });
+  check('the chat box is a combobox controlling the @ list: collapsed, expanded with the selected name active while it shows, collapsed after Esc', c0.role === 'combobox' && c0.ctl === 'msg-ac' && c0.lb === 'listbox' && c0.exp === 'false' && !c0.list && c1.exp === 'true' && c1.list && c1ok && c2.exp === 'false' && !c2.act && !c2.list, JSON.stringify([c0, c1, c2]));
+
   // ---- Accessibility lows of the 2026-11-24 real-use review ----
   // A long title opens showing its start.
   const longT = await rest(board, 'dana', '/tasks', 'POST', { title: 'A very long task title that keeps going on and on about the voting widget and its leaderboard and the rate limit and the colours, until it ends HERE' });
