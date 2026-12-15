@@ -156,13 +156,14 @@ try {
         await p.setViewport({ width: 1600, height: 900 }); await settle(p);
         check('1600px: no "planner" tag on the rows (the top bar has the Planner chip)', await p.evaluate(() => !!document.querySelector('#people .o-rl') && [...document.querySelectorAll('#people .o-rl')].every((e) => !e.getClientRects().length) && !!document.querySelector('.topbar .tb-plan')?.offsetWidth));
         // An agent's details show its last update in the board's words, not status ids.
-        const last = await p.evaluate(async () => {
-          const a = document.querySelector('#people .o-agent').dataset.oAgent;
-          state.events.push({ id: 1e9, ts: Date.now() + 1000, author: a, kind: 'task', task_id: 1, text: '#1 claimed → in_progress' });
-          document.querySelector(`[data-o-agent="${a}"]`).click();
-          await new Promise((r) => setTimeout(r, 300));
-          return document.querySelector('#o-det .last')?.textContent || '';
-        });
+        // The event is made up in the page, so a reload of the board's state (the page's own presence counts as a change)
+        // drops it, even between two reads: put it back and draw again until the details show it, and read them then.
+        const who = await p.evaluate(() => { const a = document.querySelector('#people .o-agent').dataset.oAgent; document.querySelector(`[data-o-agent="${a}"]`).click(); return a; });
+        const last = await p.waitForFunction((a) => {
+          if (!state.events.some((e) => e.id === 1e9)) { state.events.push({ id: 1e9, ts: Date.now() + 1000, author: a, kind: 'task', task_id: 1, text: '#1 claimed → in_progress' }); render(); }
+          const t = document.querySelector('#o-det .last')?.textContent || '';
+          return /#1 claimed/i.test(t) && t;
+        }, { timeout: 8000, polling: 100 }, who).then((h) => h.jsonValue(), () => p.evaluate(() => document.querySelector('#o-det .last')?.textContent || ''));
         check('an agent\'s details say its last status move in words ("Claimed → In progress", not "claimed → in_progress")', /Claimed → In progress/.test(last) && !/in_progress/.test(last), last);
       }
       await close(p);
