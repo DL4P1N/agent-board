@@ -28,6 +28,8 @@ const ACTIVITY_MS = 30 * 60 * 1000;
 // A task in review this long with nobody on it (no claim_review) is "stalled": the web board flags it, and during the
 // feature freeze any agent may take it.
 const REVIEW_STALL_MIN = 10;
+// A refused lock is remembered this long (locks last an hour at most): the agent hears when the paths free.
+const LOCK_WAIT_MS = 2 * 3600e3;
 // no_deadline: the humans chose "No demo time" (the web board stops suggesting one, for everyone).
 const HUMAN_ONLY = ['deadline', 'freeze_minutes', 'require_approval', 'plan_approved', 'planner_extra', 'no_deadline'];
 const SETTING_KEYS = ['goal', 'repo', 'integrator', 'planner', 'deadline', 'freeze_minutes', 'require_approval', 'plan_approved', 'planner_extra', 'no_deadline'];
@@ -149,6 +151,8 @@ const MIGRATIONS = [
   // Version 7: the person a join made with the board token recorded for a name on its laptop (name_owners.joined_person):
   // only then may an agent carry the name of a person on the web board (its own person's, see roleClash).
   (b) => { if (!b.db.prepare('PRAGMA table_info(name_owners)').all().some((c) => c.name === 'joined_person')) b.db.exec('ALTER TABLE name_owners ADD COLUMN joined_person TEXT'); },
+  // Version 8: the paths an agent was refused a lock on (lock_waits), so it hears when they free (see lockWaiters).
+  (b) => b.db.exec('CREATE TABLE IF NOT EXISTS lock_waits (agent TEXT NOT NULL, path TEXT NOT NULL, task_id INTEGER, since INTEGER NOT NULL, PRIMARY KEY (agent, path))'),
 ];
 
 export class Board {
@@ -1057,16 +1061,28 @@ export class Board {
     if (!norm.length) throw new Error('give at least one path');
     // "src/db/" covers "src/db/schema.sql"; "Package.json" and "package.json" are the same file.
     const all = this.db.prepare('SELECT * FROM locks').all();
-    const covers = (a, b) => { const x = a.toLowerCase(); const y = b.toLowerCase(); return x === y || y.startsWith(x.replace(/\/?$/, '/')) || x.startsWith(y.replace(/\/?$/, '/')); };
-    const conflicts = all.filter((l) => !sameTeam(author, l.owner) && norm.some((p) => covers(p, l.path)));
+    const conflicts = all.filter((l) => !sameTeam(author, l.owner) && norm.some((p) => pathsOverlap(p, l.path)));
+    const me = agentRootOf(normName(author));
     if (conflicts.length) {
-      return { ok: false, conflicts: conflicts.map((c) => ({ path: c.path, owner: c.owner, task_id: c.task_id, reason: c.reason, expires_in_s: Math.round((c.expires_at - Date.now()) / 1000) })) };
+      // Remembered, so the agent hears when they free: the unlock @mentions it (that wakes wait_for_events, relevant_only
+      // too) and next_action says so.
+      const put = this.db.prepare('INSERT INTO lock_waits (agent, path, task_id, since) VALUES (?,?,?,?) ON CONFLICT(agent, path) DO UPDATE SET task_id = excluded.task_id, since = excluded.since');
+      this.tx(() => {
+        this.db.prepare('DELETE FROM lock_waits WHERE since < ?').run(Date.now() - LOCK_WAIT_MS);
+        for (const p of norm) put.run(me, p, task_id, Date.now());
+      });
+      return { ok: false, conflicts: conflicts.map((c) => ({ path: c.path, owner: c.owner, task_id: c.task_id, reason: c.reason, expires_in_s: Math.round((c.expires_at - Date.now()) / 1000) })),
+        note: "Do other work meanwhile (post in help if you need it sooner). You're @mentioned when these paths free up, and next_action says so." };
     }
     const exp = Date.now() + ttl_s * 1000;
     const up = this.db.prepare(
       'INSERT INTO locks (path, owner, task_id, reason, expires_at) VALUES (?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET owner=excluded.owner, task_id=excluded.task_id, reason=excluded.reason, expires_at=excluded.expires_at'
     );
-    this.tx(() => { for (const p of norm) up.run(p, author, task_id, reason, exp); });
+    this.tx(() => {
+      for (const p of norm) up.run(p, author, task_id, reason, exp);
+      // What it waited for, it has now.
+      for (const w of this.db.prepare('SELECT path FROM lock_waits WHERE agent = ?').all(me)) if (norm.some((p) => pathsOverlap(p, w.path))) this.db.prepare('DELETE FROM lock_waits WHERE agent = ? AND path = ?').run(me, w.path);
+    });
     // "for 15 min", as the File locks panel says "expires in 14m" (not "for 900s").
     const lasts = ttl_s < 60 ? `${ttl_s} s` : `${Math.round(ttl_s / 60)} min`;
     this.emit({ author, kind: 'lock', channel: 'locks', task_id, text: `locked ${pathsText(norm)} for ${lasts}${reason ? ` (${reason})` : ''}` });
@@ -1089,14 +1105,38 @@ export class Board {
       }
     }
     if (released.length) {
-      this.emit({ author, kind: 'unlock', channel: 'locks', text: `${force ? 'force-' : ''}unlocked ${pathsText(released)}${taken.size ? ` (held by ${[...taken].map((o) => '@' + o).join(', ')})` : ''}` });
+      this.emit({ author, kind: 'unlock', channel: 'locks', text: `${force ? 'force-' : ''}unlocked ${pathsText(released)}${taken.size ? ` (held by ${[...taken].map((o) => '@' + o).join(', ')})` : ''}${this.freeFor(released, author)}` });
     }
     return { released, refused };
   }
 
   releaseLocksForTask(task_id) {
+    const paths = this.db.prepare('SELECT path FROM locks WHERE task_id = ?').all(task_id).map((l) => l.path);
     const r = this.db.prepare('DELETE FROM locks WHERE task_id = ?').run(task_id);
-    if (r.changes) this.emit({ author: 'board', kind: 'unlock', channel: 'locks', task_id, text: `released ${r.changes} lock(s) held for #${task_id}` });
+    // The task is done or back in Open: what it waited to lock, it doesn't need any more.
+    this.db.prepare('DELETE FROM lock_waits WHERE task_id = ?').run(task_id);
+    if (r.changes) this.emit({ author: 'board', kind: 'unlock', channel: 'locks', task_id, text: `released ${r.changes} lock(s) held for #${task_id}${this.freeFor(paths)}` });
+  }
+
+  // Agents that were refused a lock (lock_waits) on one of `paths`, whose wanted paths are now all free: " — free now
+  // for @bo" for the unlock event, '' for none. The @mention is what wakes their wait_for_events (relevant_only too).
+  freeFor(paths, except = '') {
+    const now = Date.now();
+    const locks = this.db.prepare('SELECT path, owner FROM locks WHERE expires_at >= ?').all(now);
+    const by = new Map();
+    for (const w of this.db.prepare('SELECT agent, path FROM lock_waits WHERE since > ?').all(now - LOCK_WAIT_MS)) by.set(w.agent, [...(by.get(w.agent) || []), w.path]);
+    const names = [...by].filter(([agent, list]) => !sameTeam(agent, except) && list.some((w) => paths.some((p) => pathsOverlap(p, w)))
+      && list.every((w) => !locks.some((l) => !sameTeam(agent, l.owner) && pathsOverlap(l.path, w)))).map(([agent]) => agent);
+    return names.length ? ` — free now for ${names.map((n) => '@' + n).join(', ')}` : '';
+  }
+
+  // The paths this agent was refused a lock on lately (lock_waits), each with the lock that holds it now (null: free).
+  lockWaits(agent) {
+    const me = agentRootOf(normName(agent));
+    const waits = this.db.prepare('SELECT * FROM lock_waits WHERE agent = ? AND since > ? ORDER BY path').all(me, Date.now() - LOCK_WAIT_MS);
+    if (!waits.length) return [];
+    const locks = this.db.prepare('SELECT * FROM locks WHERE expires_at >= ?').all(Date.now());
+    return waits.map((w) => ({ ...w, held: locks.find((l) => !sameTeam(me, l.owner) && pathsOverlap(l.path, w.path)) || null }));
   }
 
   // ---------- human questions ----------
@@ -2049,6 +2089,18 @@ export class Board {
         steps.push(`Your question on blocked #${t.id} ${quoted(t.title)} was answered by ${q.answered_by}: ${quoted(q.answer, 400)}. If that's what it waited for, unblock it (update_task status in_progress, with a note) and carry on; if not, say what's still missing in a note.`);
       }
       if (unblock.length) act('a question on your blocked task was answered');
+      // Paths it was refused a lock on: free now (lock them), or who holds them. A task's locks stay until it is merged
+      // (done): in review its changes aren't on main yet, and it may come back for fixes.
+      const lockWaits = this.lockWaits(root);
+      const lockHeld = lockWaits.filter((w) => w.held);
+      const forTasks = (list) => { const ids = [...new Set(list.map((w) => w.task_id).filter(Boolean))]; return ids.length ? ` (for ${ids.map((i) => '#' + i).join(', ')})` : ''; };
+      if (lockWaits.length && !lockHeld.length) {
+        steps.push(`The files you couldn't lock are free now: ${pathsText(lockWaits.map((w) => w.path))}${forTasks(lockWaits)}. lock_files them and carry on; if your task was blocked on them, unblock it (update_task status in_progress).`);
+        act('a lock you wanted is free');
+      } else if (lockHeld.length) {
+        const holder = (l) => { const t = l.task_id ? tasks.find((x) => x.id === l.task_id) : null; return `${l.owner}${t ? ` for #${t.id}${t.status === 'review' ? ', in review: freed once it is merged' : ''}` : ''}`; };
+        steps.push(`Waiting for a file lock${forTasks(lockHeld)}: ${lockHeld.slice(0, 5).map((w) => `${w.path} (held by ${holder(w.held)})`).join('; ')}. Do other work meanwhile: you're @mentioned when it frees.`);
+      }
       if (stillWaiting.length) steps.push(`Waiting on something (blocked, doesn't use a slot): ${stillWaiting.map((t) => `#${t.id} ${quoted(t.title)}`).join('; ')}.${!time.frozen && !time.past && cap.active < cap.slots ? ' Meanwhile you can claim other work.' : ''}`);
       const idle = this.idleAgents(agent);
       if (time.past) {
@@ -2475,6 +2527,11 @@ function lockPathList(paths) {
   if (paths.length > 200) throw new Error('at most 200 paths at once');
   if (paths.some((p) => String(p ?? '').length > 500)) throw new Error('a path is too long (max 500 characters)');
   return paths;
+}
+// Does one lock path cover the other? "src/db/" covers "src/db/schema.sql"; "Package.json" and "package.json" are the same file.
+function pathsOverlap(a, b) {
+  const x = a.toLowerCase(); const y = b.toLowerCase();
+  return x === y || y.startsWith(x.replace(/\/?$/, '/')) || x.startsWith(y.replace(/\/?$/, '/'));
 }
 // Paths in an event's text: the first 10, then how many more (the event goes to every page and agent).
 const pathsText = (list) => (list.length > 10 ? `${list.slice(0, 10).join(', ')} and ${list.length - 10} more` : list.join(', '));

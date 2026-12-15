@@ -596,6 +596,46 @@ for (const b of boards) b.close();
   check('U2: with whoever is free, the reviewer that blocked it moves it back to review', !r2 && w.getTask(x.id).status === 'review', r2);
 }
 
+// ================= Review 3 U3: an agent refused a lock hears when it frees =================
+{
+  const b = fresh();
+  join(b, 'ana', { slots: 2 }); join(b, 'bo'); join(b, 'cy');
+  b.setSettings('dana', { integrator: 'cy' }, { human: true });
+  const t1 = b.createTask('dana', { title: 'Schema', size: 'S' }, { human: true });
+  const t2 = b.createTask('dana', { title: 'Seed', size: 'S' }, { human: true });
+  b.claimTask('ana', t1.id); b.updateTask('ana', t1.id, { status: 'in_progress' });
+  b.lockFiles('ana', { paths: ['package.json', 'src/db/'], task_id: t1.id });
+  b.claimTask('bo', t2.id); b.updateTask('bo', t2.id, { status: 'in_progress' });
+  const refused = b.lockFiles('bo', { paths: ['src/db/schema.sql'], task_id: t2.id });
+  check('U3: a refused lock says the agent will hear when the paths free up', refused.ok === false && /@mentioned when these paths free up/.test(refused.note || ''), JSON.stringify(refused));
+  b.updateTask('bo', t2.id, { status: 'blocked', note: 'need src/db/schema.sql' });
+  let n = next(b, 'bo');
+  check('U3: next_action names the lock it waits for and who holds it', /Waiting for a file lock/.test(n) && n.includes('src/db/schema.sql (held by ana for #' + t1.id + ')'), n);
+  // In review the locks stay (its changes aren't on main yet, and it may come back for fixes): said, not released.
+  b.updateTask('ana', t1.id, { status: 'review' });
+  n = next(b, 'bo');
+  check('U3: a task in review keeps its locks, and the waiting agent is told they free once it is merged', b.listLocks().length === 2 && /in review: freed once it is merged/.test(n), n);
+  const since = b.latestEventId();
+  b.updateTask('cy', t1.id, { status: 'done' });
+  const ev = b.events({ since }).find((e) => e.kind === 'unlock');
+  check('U3: the unlock when the task is done @mentions the agent that waited', /free now for @bo/.test(ev?.text || '') && (ev?.data?.mentions || []).includes('bo'), JSON.stringify(ev));
+  check('U3: …which counts as relevant to it (wait_for_events relevant_only wakes)', b.relevantTo('bo')(ev) && !b.relevantTo('cy')(ev));
+  n = next(b, 'bo');
+  check('U3: next_action says the files are free now, to lock them and unblock the task', /couldn't lock are free now: src\/db\/schema\.sql/.test(n) && /unblock it/.test(n) && b.nextAction('bo').actionable, n);
+  b.lockFiles('bo', { paths: ['src/db/schema.sql'], task_id: t2.id });
+  check('U3: once it has the lock, next_action stops saying so', !/couldn't lock|Waiting for a file lock/.test(next(b, 'bo')), next(b, 'bo'));
+  // A force-unlock frees them too; only agents whose wanted paths are all free are mentioned.
+  b.lockFiles('cy', { paths: ['docs/'] });
+  b.lockFiles('bo', { paths: ['README.md'] });
+  join(b, 'dee');
+  b.lockFiles('ana', { paths: ['docs/a.md', 'README.md'] });
+  b.lockFiles('dee', { paths: ['readme.md'] });
+  const s2 = b.latestEventId();
+  b.unlockFiles('bo', { paths: ['README.md'] });
+  const un = b.events({ since: s2 }).filter((e) => e.kind === 'unlock').map((e) => e.text);
+  check('U3: an unlock mentions the waiting agent whose paths are now all free, not one still waiting on another lock', un.length === 1 && /free now for @dee$/.test(un[0]), JSON.stringify(un));
+}
+
 // ================= HTTP: event roles, names across roles, the Stop hook (M2a, M2b) =================
 const board = await startBoard();
 const AGENT_TOKEN = agentTokenFor(board.token);
@@ -710,6 +750,16 @@ const runHook = (agentName, home) => new Promise((resolve) => {
   await ben('post', { text: '@ana can you review my lock change?' });
   const got = await waiting;
   check('UM: wait_for_events relevant_only skips locks and others\' claims, wakes on a mention', got.events?.length === 1 && /review my lock/.test(got.events[0].text) && got.cursor === got.events[0].id, JSON.stringify(got));
+
+  // U3: an agent refused a lock is woken (relevant_only) when the paths free up.
+  await ana('lock_files', { paths: ['src/wanted/'] });
+  const no = await ben('lock_files', { paths: ['src/wanted/a.js'] });
+  const c2 = (await ben('board_status')).cursor;
+  const benWaits = ben('wait_for_events', { since: c2, timeout_s: 8, relevant_only: true });
+  await new Promise((res) => setTimeout(res, 300));
+  await ana('unlock_files', { paths: ['src/wanted/'] });
+  const woke = await benWaits;
+  check('U3: wait_for_events relevant_only wakes the agent refused a lock when it frees', no.ok === false && woke.events?.length === 1 && woke.events[0].kind === 'unlock' && /free now for @ben/.test(woke.events[0].text), JSON.stringify(woke));
 }
 
 await finish(R, { board });

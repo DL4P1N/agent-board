@@ -394,7 +394,7 @@ export function buildMcpServer(board, baseAgent, { tokenCurrent = () => true } =
       title: 'Lock files',
       description:
         'Advisory all-or-nothing lock on repo paths (relative, forward slashes; a directory path like "src/db/" is fine). ' +
-        'Only lock shared hot spots. Re-locking your own paths renews the TTL. Returns conflicts if someone else holds any path.',
+        'Only lock shared hot spots. Re-locking your own paths renews the TTL. Returns conflicts if someone else holds any path; then you\'re @mentioned when they all free up (wait_for_events wakes, relevant_only too).',
       inputSchema: {
         paths: z.array(z.string().max(500)).min(1).max(200),
         ttl_s: z.number().int().min(30).max(3600).optional().describe('Default 900 (15 min), at most 3600; re-lock to renew'),
