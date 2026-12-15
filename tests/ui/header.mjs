@@ -11,11 +11,11 @@ const results = [];
 const check = (n, ok, x = '') => results.push(`${ok ? 'PASS' : 'FAIL'} ${n}${x !== '' ? ' — ' + x : ''}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rest = (who, p, method, body) => restB(board, who, p, method, body);
-// An agent; extra adds query parameters (laptop=… to fake a second laptop).
-async function agent(name, extra = {}) {
+// An agent; extra adds query parameters (laptop=… to fake a second laptop); host reaches the board at another address.
+async function agent(name, extra = {}, host = '') {
   const q = new URLSearchParams({ agent: name, token: 'testtok', ...extra });
   const c = new Client({ name: 'claude-code', version: '1' });
-  await c.connect(new StreamableHTTPClientTransport(new URL(`${BASE}/mcp?${q}`)));
+  await c.connect(new StreamableHTTPClientTransport(new URL(`${host ? `http://${host}:${board.port}` : BASE}/mcp?${q}`)));
   return async (tool, args = {}) => { const r = await c.callTool({ name: tool, arguments: args }); const t = r.content[0].text; try { return JSON.parse(t); } catch { return t; } };
 }
 const db = async (fn) => { const { DatabaseSync } = await import('node:sqlite'); const d = new DatabaseSync(path.join(board.dataDir, 'board.db')); try { fn(d); } finally { d.close(); } };
@@ -130,6 +130,9 @@ try {
   // ---- WB-3: plan approval outranks a question; the question follows under "Also" ----
   await rest('dana', '/settings', 'PUT', { require_approval: true });
   await ann('ask_human', { question: 'Which colour?', task_id: t1.id });
+  // An agent without a laptop id is told apart by its address: this machine reached over IPv4 and over IPv6 (as
+  // "localhost" is, either way per connection) is one laptop, not a name clash that would lead the strip.
+  for (const host of ['127.0.0.1', '[::1]']) await agent('ann', {}, host).then((a) => a('board_status'));
   await reload();
   check('WB-3 approval leads the strip', /^Review the task list \(2 tasks\), then approve it/.test(await txt('#now .na')), await txt('#now'));
   check('WB-3 the question is the next line (under the question cards)', /Answer 1 question/.test(await txt('#nyou .also')) && await page.evaluate(() => !!($('q-panel').compareDocumentPosition($('now-more')) & Node.DOCUMENT_POSITION_FOLLOWING)), await txt('#nyou .also'));

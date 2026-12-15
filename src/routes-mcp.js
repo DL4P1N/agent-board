@@ -50,7 +50,10 @@ export function mountMcp(router, { board, auth, tokenCurrent, agentLimit, holdSl
     const clash = !probe && !!laptopId && !!board.claimName(agentFrom(req), laptopId, req.query.person || null);
     const mine = !probe && !clash;
     const cameOnline = mine && board.touch(agentFrom(req), 'agent');
-    const laptopChanged = !probe && board.noteLaptop(agentFrom(req), laptopId || `ip:${clientIp(req).slice(0, 64)}`);
+    // Without one, its network address; this machine itself counts once: "localhost" is reached over IPv6 (::1) one time
+    // and IPv4 (127.0.0.1) the next, and that is one laptop, not the same name on two.
+    const ip = clientIp(req); const loopback = ip === '::1' || /^127\./.test(ip);
+    const laptopChanged = !probe && board.noteLaptop(agentFrom(req), laptopId || `ip:${loopback ? 'loopback' : ip.slice(0, 64)}`);
     const clientChanged = mine && req.body?.method === 'initialize' && board.setClient(agentFrom(req), clientLabel(req.body.params?.clientInfo));
     // The agent's subscription (join puts ?plan=…&slots=N in the URL): how many tasks it may hold at once.
     const planChanged = mine && (req.query.plan || req.query.slots) && board.setPlan(agentFrom(req), req.query.plan, req.query.slots);
