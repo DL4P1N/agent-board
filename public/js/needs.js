@@ -25,11 +25,19 @@ function renderNeeds(qOpen, unread) {
 let nowSeen = true;
 function setNowSeen(v) { nowSeen = v; } // tests set it (through window, see boot.js)
 let wasFolded = !!oUi.left;
+// While the panel rolls open, What to do now is clipped by it: an observer callback then (on a busy page the first one
+// can come with the panel still closed) says "not on screen" and would flash the badge. So until the roll has landed
+// only "on screen" counts; then it is watched afresh, and its real place decides.
+let opening = null;
 function syncNeeds() {
   const folded = !!oUi.left;
   // Opening the panel: it opens where it was clicked, so What to do now counts as seen (no badge flashing up while the
-  // panel rolls down, until the observer's next callback, which can come late on a busy page), and is watched afresh.
-  if (wasFolded && !folded) { nowSeen = true; watchNow(); }
+  // panel rolls down) until it has landed.
+  if (wasFolded && !folded) {
+    nowSeen = true; const turn = opening = {};
+    // The roll's animations start in this frame (after this call): wait for the next one, then for them to finish.
+    requestAnimationFrame(() => Promise.all($('o-left').getAnimations({ subtree: true }).filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))).then(() => { if (opening === turn) { opening = null; watchNow(); } }));
+  }
   wasFolded = folded;
   $('needs').hidden = nowSeen || folded;
 }
@@ -39,7 +47,7 @@ let io = null, ioTop = -1;
 function watchNow(top = ioTop) {
   if (!('IntersectionObserver' in window)) return;
   if (io && top === ioTop) io.unobserve($('nyou'));
-  else { io?.disconnect(); ioTop = top; io = new IntersectionObserver((es) => { nowSeen = es[es.length - 1].isIntersecting; syncNeeds(); }, { rootMargin: `-${top}px 0px 0px 0px` }); }
+  else { io?.disconnect(); ioTop = top; io = new IntersectionObserver((es) => { const seen = es[es.length - 1].isIntersecting; if (opening && !seen) return; nowSeen = seen; syncNeeds(); }, { rootMargin: `-${top}px 0px 0px 0px` }); }
   io.observe($('nyou'));
 }
 const hdr = document.querySelector('#app > header');
