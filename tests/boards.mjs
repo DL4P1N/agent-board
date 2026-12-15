@@ -4,7 +4,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+// Like spawnSync, but the test's event loop keeps running: while the server runs, a loop blocked for seconds misses
+// the server closing an idle keep-alive connection, and the next fetch reuses the dead socket (ECONNRESET under load).
+const spawnAsync = (cmd, args, opts) => new Promise((resolve) => {
+  const c = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  c.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
+  c.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
+  c.on('error', (error) => resolve({ status: null, stdout, stderr, error }));
+  c.on('close', (status) => resolve({ status, stdout, stderr }));
+});
 import { startBoard, finish, agent, rest, ROOT, TOKEN, tempDir } from './helpers.mjs';
 import { agentTokenFor } from '../src/tokens.js';
 
@@ -120,6 +130,7 @@ check('... and gone from the list', !(await admin('/boards')).body.some((b) => b
 // ---- the CLI, with the server stopped ----
 await admin('/boards', 'POST', { name: 'Second' });
 await board.stop();
+const cliArgs = (a) => [path.join(ROOT, 'scripts', 'boards.mjs'), ...a];
 const cli = (...a) => spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'boards.mjs'), ...a], { env: { ...process.env, BOARD_DATA: board.dataDir, PORT: String(board.port) }, encoding: 'utf8' });
 const l = cli('list');
 check('cli list shows the boards', l.status === 0 && /main \(default\)/.test(l.stdout) && /second/.test(l.stdout), l.stdout + l.stderr);
@@ -144,8 +155,10 @@ const oldSt = await fetch(`${board.base}/b/old-event/api/state`, { headers: { Au
 const nextStatus = (await fetch(`${board.base}/b/next-event/api/state`)).status;
 check('after a restart, imported and new boards are served', oldSt.board?.slug === 'old-event' && oldSt.tasks?.some((t) => t.title === 'only on main') && nextStatus === 401, `${JSON.stringify(oldSt.board)} ${oldSt.tasks?.map((t) => t.title)} next=${nextStatus}`);
 check('archived boards stay archived after a restart', (await fetch(`${board.base}/b/second/api/state`)).status === 410);
-check('cli refuses changes while the server runs (except list)', (() => { const r = cli('new', 'While Running'); return r.status === 1 && /running/i.test(r.stderr); })());
-check('cli list works while the server runs', cli('list').status === 0);
+// The server runs here: the CLI runs without blocking this test's event loop (see spawnAsync).
+const cliLive = (...a) => spawnAsync(process.execPath, cliArgs(a), { env: { ...process.env, BOARD_DATA: board.dataDir, PORT: String(board.port) } });
+check('cli refuses changes while the server runs (except list)', await (async () => { const r = await cliLive('new', 'While Running'); return r.status === 1 && /running/i.test(r.stderr); })());
+check('cli list works while the server runs', (await cliLive('list')).status === 0);
 // board.pid naming a process this user may not signal (EPERM: another user's, or a service's): it exists, so the
 // server counts as running. Its own data folder, so the real server's board.pid isn't in the way.
 {
@@ -154,7 +167,7 @@ check('cli list works while the server runs', cli('list').status === 0);
   if (permPid && eperm) {
     const data = tempDir('cb-eperm-');
     fs.writeFileSync(path.join(data, 'board.pid'), JSON.stringify({ pid: permPid, port: 1, started: new Date().toISOString() }));
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'boards.mjs'), 'new', 'While Running'], { env: { ...process.env, BOARD_DATA: data, PORT: '1' }, encoding: 'utf8' });
+    const r = await spawnAsync(process.execPath, cliArgs(['new', 'While Running']), { env: { ...process.env, BOARD_DATA: data, PORT: '1' } });
     check('cli: a board.pid process it may not signal (EPERM) counts as running', r.status === 1 && /running/i.test(r.stderr), r.stdout + r.stderr);
   }
 }
