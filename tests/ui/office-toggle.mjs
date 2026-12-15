@@ -255,14 +255,24 @@ try {
   const stepSnap = await page.evaluate(() => { const h = [...document.querySelectorAll('#setup .step-h')].find((b) => b.getAttribute('aria-expanded') === 'false'); if (!h) return 'no closed step'; h.click(); return document.getAnimations().filter((a) => a.constructor.name === 'Animation').length; });
   check('3D off: a Setup step opens at once (no fade or glide inside the panel, like an agent\'s details)', stepSnap === 0, String(stepSnap));
   const sClose = await page.evaluate(async () => {
+    const frame = () => new Promise((r) => requestAnimationFrame(r));
     const foot = document.querySelector('.pagefoot'), f0 = foot.getBoundingClientRect().top; document.querySelector('[data-fk="s-x"]').click();
-    const fr = []; const t0 = performance.now();
-    while (performance.now() - t0 < 450) { fr.push({ bw: $('boardwrap').getBoundingClientRect().top, cover: getComputedStyle($('setup')).display !== 'none' || !!document.querySelector('.centre > .setup.leaving'), foot: foot.getBoundingClientRect().top }); await new Promise((r) => requestAnimationFrame(r)); }
-    const end = fr.at(-1);
-    return { slid: fr.filter((x) => x.bw > end.bw + 20).length, gap: fr.filter((x) => x.bw > end.bw + 20 && !x.cover).length, foot: Math.abs(f0 - end.foot) < 2 || fr.some((x) => (x.foot - f0) * (x.foot - end.foot) < -4), left: document.querySelectorAll('.centre > .leaving').length };
+    const at = () => ({ bw: $('boardwrap').getBoundingClientRect().top, cover: getComputedStyle($('setup')).display !== 'none' || !!document.querySelector('.centre > .setup.leaving'), foot: foot.getBoundingClientRect().top });
+    const gl = document.getAnimations().filter((a) => a.id === 'glide');
+    const ran = Promise.all(gl.map((a) => a.finished.then(() => a.playState === 'finished', () => false)));
+    // Part-way, whatever the frame rate: the glide set to its middle, read, then put back (a busy machine drew only a
+    // frame or two of it, none part-way, and the check failed with the motion there).
+    const was = gl.map((a) => a.currentTime);
+    gl.forEach((a) => { a.currentTime = a.effect.getComputedTiming().activeDuration / 2; });
+    const mid = at(); gl.forEach((a, i) => { a.currentTime = was[i]; });
+    const fr = [mid]; const t0 = performance.now();
+    while (document.getAnimations().some((a) => a.id === 'glide') && performance.now() - t0 < 3000) { fr.push(at()); await frame(); }
+    await frame(); await frame(); const end = at();
+    const finished = gl.length > 0 && (await Promise.race([ran, new Promise((r) => setTimeout(() => r([false]), 3000))])).every(Boolean);
+    return { finished, slid: mid.bw > end.bw + 20, gap: fr.filter((x) => x.bw > end.bw + 20 && !x.cover).length, foot: Math.abs(f0 - end.foot) < 2 || (mid.foot - f0) * (mid.foot - end.foot) < -4, left: document.querySelectorAll('.centre > .leaving').length, mid, end };
   });
   check('3D off: Setup opens uncovered by the board sliding down (one motion, no fade on top of it)', sOpen.join() === 'glide', JSON.stringify(sOpen));
-  check('3D off: Setup closes the same way back: covered from the bottom up as the board and the foot slide up (no gap above the board), nothing left behind', sClose.slid > 2 && !sClose.gap && sClose.foot && !sClose.left, JSON.stringify(sClose));
+  check('3D off: Setup closes the same way back: covered from the bottom up as the board and the foot slide up (no gap above the board), nothing left behind', sClose.finished && sClose.slid && !sClose.gap && sClose.foot && !sClose.left, JSON.stringify(sClose));
   // Columns and Table are both Tab stops (like Activity's tabs); "/" opens Activity when it's folded.
   check('Columns and Table are both in the Tab order', await page.evaluate(() => [...$('viewtog').querySelectorAll('button')].every((b) => b.tabIndex === 0)));
   await page.click('#o-act-fold'); await until(page, () => $('o-act').classList.contains('folded'));
@@ -315,16 +325,24 @@ try {
     const slideTo = (dir) => page.evaluate(async (dir) => {
       const tw = $('o-tasks'), top0 = tw.getBoundingClientRect().top, ys = [];
       $('o-tasks-max').click();
-      const anims = tw.getAnimations().length, copies = document.querySelectorAll('#board').length;
+      const an = tw.getAnimations(), anims = an.length, copies = document.querySelectorAll('#board').length;
+      const ran = Promise.all(an.map((a) => a.finished.then(() => a.playState === 'finished', () => false)));
+      // Its bottom edge at a quarter, half and three quarters of the way (the animation set there, then put back), whatever
+      // the frame rate: a busy machine may draw only a frame or two of it.
+      const was = an.map((a) => a.currentTime);
+      const path = [0.25, 0.5, 0.75].map((k) => { an.forEach((a) => { a.currentTime = a.effect.getComputedTiming().activeDuration * k; }); return Math.round(tw.getBoundingClientRect().bottom); });
+      an.forEach((a, i) => { a.currentTime = was[i]; });
       const t0 = performance.now();
       while (tw.getAnimations().length && performance.now() - t0 < 3000) { ys.push(Math.round(tw.getBoundingClientRect().bottom)); await new Promise((r) => requestAnimationFrame(r)); }
-      const steady = ys.every((t, i) => !i || (dir === 'down' ? t >= ys[i - 1] - 1 : t <= ys[i - 1] + 1));
-      return { anims, copies, frames: ys.length, ms: Math.round(performance.now() - t0), steady, first: ys[0], end: Math.round(tw.getBoundingClientRect().bottom), topKept: Math.abs(tw.getBoundingClientRect().top - top0) < 1, max: tw.classList.contains('max'), fps: office.fps, label: $('o-tasks-max').getAttribute('aria-label') };
+      const end = Math.round(tw.getBoundingClientRect().bottom), seq = [ys[0], ...path, end];
+      const steady = ys.every((t, i) => !i || (dir === 'down' ? t >= ys[i - 1] - 1 : t <= ys[i - 1] + 1)) && seq.every((t, i) => !i || (dir === 'down' ? t > seq[i - 1] : t < seq[i - 1]));
+      const finished = anims > 0 && (await Promise.race([ran, new Promise((r) => setTimeout(() => r([false]), 3000))])).every(Boolean);
+      return { anims, finished, path, copies, frames: ys.length, ms: Math.round(performance.now() - t0), steady, first: ys[0], end: Math.round(tw.getBoundingClientRect().bottom), topKept: Math.abs(tw.getBoundingClientRect().top - top0) < 1, max: tw.classList.contains('max'), fps: office.fps, label: $('o-tasks-max').getAttribute('aria-label') };
     }, dir);
     const down = await slideTo('down');
-    check('the board\'s button expands it: one animation of its bottom edge, steadily down to the foot, its top kept, about a quarter of a second, no second board; the room at its full rate', down.anims === 1 && down.copies === 1 && down.steady && down.frames >= 3 && down.ms < 1500 && down.end > down.first + 100 && down.topKept && down.max && down.fps === 30 && down.label === 'Dock Tasks to show the room', JSON.stringify(down));
+    check('the board\'s button expands it: one animation of its bottom edge, steadily down to the foot, its top kept, about a quarter of a second, no second board; the room at its full rate', down.anims === 1 && down.finished && down.copies === 1 && down.steady && down.ms < 1500 && down.end > down.first + 100 && down.topKept && down.max && down.fps === 30 && down.label === 'Dock Tasks to show the room', JSON.stringify(down));
     const up = await slideTo('up');
-    check('and docks it again: its bottom edge steadily up, the room back in view', up.anims === 1 && up.steady && up.frames >= 3 && up.end < up.first - 100 && up.topKept && !up.max && up.fps === 30 && up.label === 'Expand Tasks over the room', JSON.stringify(up));
+    check('and docks it again: its bottom edge steadily up, the room back in view', up.anims === 1 && up.finished && up.steady && up.end < up.first - 100 && up.topKept && !up.max && up.fps === 30 && up.label === 'Expand Tasks over the room', JSON.stringify(up));
     check('no Progress toggle: no bottom chips at all', await page.evaluate(() => !document.querySelector('.o-bot, #o-prog-chip, #o-act-chip, #o-chat-chip')));
     check('no copy of the board anywhere (one board, moved, never two at once)', await page.evaluate(() => !document.querySelector('.vt-ghost') && document.querySelectorAll('#board').length === 1 && getComputedStyle($('o-tasks')).visibility === 'visible'));
     await page.click('#o-tasks-fold');
@@ -578,11 +596,19 @@ try {
     const actOpen = await page.evaluate(async () => {
       const frame = () => new Promise((r) => requestAnimationFrame(r)); const idle = async () => { while (document.getAnimations().some((a) => a.id === 'glide')) await frame(); };
       const b = $('o-act').querySelector('[data-o-fold]'); b.click(); await idle(); b.click();
+      const h = () => Math.round($('o-act-b').getBoundingClientRect().height);
+      const gl = document.getAnimations().filter((a) => a.id === 'glide'), was = gl.map((a) => a.currentTime);
+      const ran = Promise.all(gl.map((a) => a.finished.then(() => a.playState === 'finished', () => false)));
+      // A quarter, half and three quarters of the way (each glide set there, then put back), whatever the frame rate: a
+      // busy machine may draw only a frame or two of the motion.
+      const at = [0.25, 0.5, 0.75].map((k) => { gl.forEach((a) => { a.currentTime = a.effect.getComputedTiming().activeDuration * k; }); return h(); });
+      gl.forEach((a, i) => { a.currentTime = was[i]; });
       const hs = []; const t0 = performance.now();
-      while (document.getAnimations().some((a) => a.id === 'glide') && performance.now() - t0 < 3000) { hs.push(Math.round($('o-act-b').getBoundingClientRect().height)); await frame(); }
-      return { mid: hs.slice(1, -1), end: Math.round($('o-act-b').getBoundingClientRect().height) };
+      while (document.getAnimations().some((a) => a.id === 'glide') && performance.now() - t0 < 3000) { hs.push(h()); await frame(); }
+      const finished = gl.length > 0 && (await Promise.race([ran, new Promise((r) => setTimeout(() => r([false]), 3000))])).every(Boolean);
+      return { anims: gl.length, finished, mid: [...at, ...hs.slice(1, -1)], end: h() };
     });
-    check('Board view: Activity opens with its content in it (its body at its open height while it rolls down)', actOpen.mid.length > 2 && Math.min(...actOpen.mid) > 100 && Math.abs(Math.min(...actOpen.mid) - actOpen.end) < 2, JSON.stringify({ min: Math.min(...actOpen.mid), frames: actOpen.mid.length, end: actOpen.end }));
+    check('Board view: Activity opens with its content in it (its body at its open height while it rolls down)', actOpen.anims > 0 && actOpen.finished && Math.min(...actOpen.mid) > 100 && Math.abs(Math.min(...actOpen.mid) - actOpen.end) < 2, JSON.stringify({ anims: actOpen.anims, finished: actOpen.finished, min: Math.min(...actOpen.mid), frames: actOpen.mid.length, end: actOpen.end }));
     // Popovers close the way they open, quicker: a short fade (--t-fast), then gone.
     // (Measured by what runs right after the click, not by frames: a busy CI runner may draw few of them in 100ms.)
     const popOut = await page.evaluate(async () => {
