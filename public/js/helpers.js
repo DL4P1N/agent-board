@@ -167,6 +167,68 @@ function patch(el, html) {
   return true;
 }
 
+// patch() for a container whose HTML changes a little at a time (the task board): what didn't change stays as it is.
+// Its parts are matched in place (an element of the same tag gets the new attributes and text, and its children are
+// matched in turn); in a keyed list (list: a selector; key(item), and html(key): the HTML that item was drawn from) an
+// item whose HTML is unchanged stays, one that changed is drawn new, one that went is removed, and they are put in the
+// new order. So a live event lays out the card or two it changed, not every card on the board. What is typed and where
+// focus is are kept as patch() keeps them. A first drawing (el._html undefined), or other parts than before, is drawn
+// whole (patch). Elements fading out where they were (.leaving, see leave()) are left to finish.
+const treeTpl = document.createElement('template');
+const sameKind = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName;
+function patchTree(el, html, keyed) {
+  if (el._html === html) return false;
+  const whole = () => {
+    const r = patch(el, html);
+    for (const l of el.querySelectorAll(keyed.list)) for (const it of l.children) it._h = keyed.html(keyed.key(it));
+    return r;
+  };
+  if (el._html === undefined) return whole();
+  treeTpl.innerHTML = html;
+  const next = [...treeTpl.content.childNodes], now = [...el.childNodes].filter((n) => !n.classList?.contains('leaving'));
+  if (next.length !== now.length || next.some((n, i) => !sameKind(n, now[i]) || n.id !== now[i].id)) { treeTpl.innerHTML = ''; return whole(); }
+  const kept = {}; let focusKey = null; let sel = null;
+  const active = document.activeElement;
+  stashDrafts(el);
+  el.querySelectorAll('[data-keep]').forEach((n) => { kept[n.dataset.keep] = n.value; });
+  if (active && el.contains(active)) {
+    focusKey = active.dataset.keep || active.dataset.fk || null;
+    if (active.dataset.keep) try { sel = [active.selectionStart, active.selectionEnd]; } catch {}
+  }
+  now.forEach((n, i) => morph(n, next[i], keyed));
+  el._html = html;
+  el.querySelectorAll('[data-keep]').forEach((n) => { const k = n.dataset.keep; if (k in kept) { if (n.value !== kept[k]) n.value = kept[k]; } else if ('draft' in n.dataset && drafts.has(k)) n.value = drafts.get(k); });
+  if (focusKey && document.activeElement !== active) {
+    const n = active.isConnected && el.contains(active) ? active : el.querySelector(`[data-keep="${CSS.escape(focusKey)}"],[data-fk="${CSS.escape(focusKey)}"]`);
+    if (n) { n.focus({ preventScroll: true }); if (sel) try { n.setSelectionRange(sel[0], sel[1]); } catch {} }
+  }
+  return true;
+}
+// One part brought up to date with its new HTML (n, parsed): see patchTree.
+function morph(o, n, keyed) {
+  if (o.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
+  for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+  for (const a of n.attributes) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  if (o.matches(keyed.list)) return morphList(o, n, keyed);
+  const oc = [...o.childNodes], nc = [...n.childNodes];
+  if (oc.length === nc.length && oc.every((c, i) => sameKind(c, nc[i]))) oc.forEach((c, i) => morph(c, nc[i], keyed));
+  else { o.replaceChildren(...nc); for (const l of o.querySelectorAll(keyed.list)) for (const it of l.children) it._h = keyed.html(keyed.key(it)); }
+}
+function morphList(o, n, { key, html }) {
+  const want = [...n.children].map((it) => [key(it), it]), wanted = new Set(want.map(([k]) => k));
+  const keep = new Map();
+  for (const it of [...o.childNodes]) {
+    const k = it.nodeType === 1 ? key(it) : null;
+    if (k != null && wanted.has(k) && !keep.has(k) && it._h !== undefined && it._h === html(k)) keep.set(k, it); else it.remove();
+  }
+  let ref = o.firstChild;
+  for (const [k, it] of want) {
+    let m = keep.get(k);
+    if (!m) { m = it; m._h = html(k); }
+    if (m === ref) ref = ref.nextSibling; else o.insertBefore(m, ref);
+  }
+}
+
 /// ---------- motion: short, one-shot, and off under reduced motion ----------
 // Durations and the curve are the stylesheet's tokens (--t-fast, --t-base, --t-slow, --ease in tokens.css), read once.
 let tokens = null;
@@ -428,5 +490,5 @@ function refocusAfter(dlg, back) {
 
 export { agentRoot, ago, announce, canMove, cardRects, clock, cmdBox, dropDrafts, easeHeight, esc, fmt, focusMark, fullTime, glide, hasDraft, hs, hue,
   instantly, isHttps, isMe, isStale, isWebUrl, knownPeople, leave, mentionsLite, mentionsMe, motion, moveCards, nameHash,
-  nameTag, noteMove, ownerLeft, ownerOffline, patch, plural, prLabel, refocusAfter, refreshTimes, reveal, root, setText, short, snapCards, stashDrafts, taskById, timeEl,
+  nameTag, noteMove, ownerLeft, ownerOffline, patch, patchTree, plural, prLabel, refocusAfter, refreshTimes, reveal, root, setText, short, snapCards, stashDrafts, taskById, timeEl,
   toast, when, who, youTag };

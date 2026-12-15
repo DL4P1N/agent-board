@@ -5,7 +5,7 @@ import './agents.js';
 import { $, COL_DESC, COL_EMPTY, COL_SHOWN, COLS, DONE_SHOWN, FROZEN_DESC, HOLDING, LABEL, me, PAST_DESC, SIZE_TIP, state,
   STATUSES, store, ui } from './state.js';
 import { agentRoot, ago, canMove, cardRects, esc, fmt, fullTime, hs, isHttps, isStale, isWebUrl, moveCards, nameTag,
-  noteMove, ownerLeft, ownerOffline, patch, plural, prLabel, root, short, taskById, timeEl, toast, when } from './helpers.js';
+  noteMove, ownerLeft, ownerOffline, patch, patchTree, plural, prLabel, root, short, taskById, timeEl, toast, when } from './helpers.js';
 import { act, api, scheduleReload } from './data.js';
 import { agentInfo, agentLimited, approvalWait, claimHold, clientOf, colOf, filterRoot, inPass, people, questionFor, setupShown, taskVisible,
   timeNow } from './derived.js';
@@ -249,6 +249,7 @@ function renderBoardNow() {
   if (table) { if (state.tasks.length && !noMatch) renderTable(visible); return; }
   const dOpen = doneOpen();
   const tm = timeNow();
+  const cards = new Map(); // each card's HTML by task id: a card that is the same stays as it is (patchTree)
   const html = COLS.map((s) => {
     // Proposed tasks sit at the top of Open until someone approves them; claimed ones in In progress.
     let items = colSort(visible.filter((t) => colOf(t) === s), s);
@@ -276,7 +277,7 @@ function renderBoardNow() {
     // an aria-label: the heading is a flex box, and the browser puts a space between its items, so its text alone (the
     // hidden ", " and " tasks" in it) read "Open , 5 tasks".
     return `<div class="col s-${s} ${total ? 'has' : ''}" data-status="${s}" id="col-${s}"><h3 title="${COL_DESC[s]}" aria-label="${LABEL[s]}, ${plural(total, 'task')}"><span id="colh-${s}">${LABEL[s]}</span><span><span class="vh">, </span><span id="colc-${s}">${total}</span><span class="vh"> ${total === 1 ? 'task' : 'tasks'}</span>${s === 'done' ? '<button type="button" class="dclose" data-act="done-toggle" data-fk="done-close" aria-expanded="true" aria-label="Collapse the Done column" title="Collapse"><span class="chev" aria-hidden="true">▾</span></button>' : ''}</span></h3><p class="cd${desc !== COL_DESC[s] ? ' fz-note' : ' vh'}" id="cold-${s}" title="${desc}">${desc}</p>
-      ${items.length ? `<ul class="cards">${items.map((t) => `<li>${card(t)}</li>`).join('')}</ul>` : empty ? `<div class="empty-note">${empty}</div>` : ''}${more}</div>`;
+      ${items.length ? `<ul class="cards">${items.map((t) => { const h = `<li>${card(t)}</li>`; cards.set(String(t.id), h); return h; }).join('')}</ul>` : empty ? `<div class="empty-note">${empty}</div>` : ''}${more}</div>`;
   }).join('');
   const el = $('board');
   // Where the cards were, measured before anything changes (Done folding or opening moves every column).
@@ -284,7 +285,7 @@ function renderBoardNow() {
   el.classList.toggle('none', !state.tasks.length);
   el.classList.toggle('done-closed', !dOpen);
   // Roving tabindex only when the board was redrawn (focus moves between cards are handled by roveTo).
-  const drawn = patch(el, html);
+  const drawn = patchTree(el, html, { list: '.cards', key: (li) => li.firstElementChild?.dataset.id, html: (id) => cards.get(id) });
   if (drawn) roveCards();
   boardDrawn = true;
   if (before) moveCards(before);
@@ -309,11 +310,14 @@ const isLong = (t) => String(t || '').split('\n').length > 5 || String(t || '').
 // the current card's own buttons and links stay in the Tab order, other cards' are skipped.
 const roveAt = {}; // column status → id of its current card
 const CARD_CTLS = 'button, a[href], input, select, textarea';
+// (Only what differs is written: most cards stay as they were drawn, and a write would make the browser look at them again.)
 function setRove(c, on) {
-  c.tabIndex = on ? 0 : -1;
+  const ti = on ? '0' : '-1';
+  if (c.getAttribute('tabindex') !== ti) c.setAttribute('tabindex', ti);
   for (const n of c.querySelectorAll(CARD_CTLS)) {
     if (!('rt' in n.dataset)) n.dataset.rt = n.getAttribute('tabindex') ?? '';
-    if (!on) n.tabIndex = -1; else if (n.dataset.rt === '') n.removeAttribute('tabindex'); else n.setAttribute('tabindex', n.dataset.rt);
+    const want = on ? (n.dataset.rt === '' ? null : n.dataset.rt) : '-1';
+    if (n.getAttribute('tabindex') !== want) { if (want === null) n.removeAttribute('tabindex'); else n.setAttribute('tabindex', want); }
   }
 }
 function roveCards() {
