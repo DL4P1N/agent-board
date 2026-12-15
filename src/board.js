@@ -163,6 +163,21 @@ export class Board {
   constructor(dataDir) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(dataDir, 'board.db'));
+    // Prepared statements are kept by their SQL text and used again (preparing one costs about 10 times running it,
+    // and a /api/state build ran a few hundred). A statement's .all(), .get() and .run() finish before they return,
+    // so sharing one is safe; an .iterate() left open is not (using its statement again ends the iteration), so
+    // iterate() goes through prepareFresh. The SQL is the code's own (values are bound), so the texts are few.
+    const prepare = this.db.prepare.bind(this.db);
+    const statements = new Map();
+    this.prepareFresh = prepare;
+    this.db.prepare = (sql) => {
+      let st = statements.get(sql);
+      if (!st) {
+        if (statements.size >= 1000) statements.clear();
+        statements.set(sql, (st = prepare(sql)));
+      }
+      return st;
+    };
     this.bus = new EventEmitter();
     // Pending long-polls (wait_for_events, /api/events?wait=): settled with [] when the board closes.
     this.waiters = new Set();
@@ -2249,7 +2264,8 @@ export class Board {
 
   // Did someone move this task from review back to in_progress (and the owner hasn't moved it since)?
   wasSentBack(id) {
-    const rows = this.db.prepare("SELECT kind, text, data FROM events WHERE task_id = ? AND kind = 'task_updated' ORDER BY id DESC").iterate(id);
+    // A statement of its own (not the shared one, see the constructor): the loop may stop part-way.
+    const rows = this.prepareFresh("SELECT kind, text, data FROM events WHERE task_id = ? AND kind = 'task_updated' ORDER BY id DESC").iterate(id);
     for (const e of rows) if (statusMove(e)) return movedFrom(e, 'review', 'in_progress');
     return false;
   }
