@@ -172,7 +172,7 @@ const taken = (n) => {
   const isN = (x) => lc(x) === n || new RegExp(`^${n.replace(/\./g, '\\.')}-(claude|codex|copilot|copilotcli|gemini|cursor|other)$`).test(lc(x));
   const theirs = (x) => isN(x) && !mine.has(lc(x));
   const p = (boardState?.presence || []).find((p) => (p.kind === 'agent' ? lc(p.person || p.name) === n || isN(p.name) : lc(p.name) === n) && !mine.has(lc(p.name)));
-  if (p) return { where: p.kind === 'agent' ? printable(p.client).slice(0, 60) || 'an agent' : 'on the web board' };
+  if (p) return p.kind === 'agent' ? { where: printable(p.client).slice(0, 60) || 'an agent' } : { where: 'on the web board', person: true };
   if ((boardState?.tasks || []).some((t) => theirs(t.assignee) || theirs(t.created_by))) return { where: 'on a task' };
   if ((boardState?.events || []).some((ev) => ev.author !== 'board' && theirs(ev.author))) return { where: 'in the feed' };
   return null;
@@ -188,6 +188,8 @@ const takenOnBoard = async (n) => {
   // The endpoint knows agents and reservations; tasks and posts by that name only show in the state.
   if (!j || !j.taken) return taken(n);
   const h = (j.holders || [])[0] || {};
+  // Only a person on the web board holds it (no agent, no laptop): most likely the one running join.
+  if ((j.holders || []).length && j.holders.every((x) => x.human)) return { where: 'on the web board', person: true };
   return { where: h.connected === false ? 'reserved by another laptop; its agent hasn\'t started yet' : printable(h.client).slice(0, 60) || 'an agent' };
 };
 
@@ -202,8 +204,14 @@ for (let attempt = 0; attempt < 5 && !name; attempt++) {
   if (n !== raw.toLowerCase()) console.log(`  • You'll appear as "${n}" (names keep only letters, digits, dots, dashes and underscores).`);
   const t = await takenOnBoard(n);
   if (t && rl && !args.name) {
-    console.log(`  "${n}" is already on this board (${t.where}). If that's not you on another laptop, pick a different name, or you'll share tasks with them.`);
-    if (!/^y/i.test(await ask(`  Use "${n}" anyway? (y/N)`, ''))) continue;
+    // A person on the web board under that name is probably this one (they opened the board as "n"): default Yes.
+    if (t.person) {
+      console.log(`  "${n}" is on the board (${t.where}). That's probably you, if you opened the board as ${n}. If it's someone else, pick a different name, or you'll share tasks with them.`);
+      if (/^n/i.test(await ask(`  Use "${n}"? (Y/n)`, ''))) continue;
+    } else {
+      console.log(`  "${n}" is already on this board (${t.where}). If that's not you on another laptop, pick a different name, or you'll share tasks with them.`);
+      if (!/^y/i.test(await ask(`  Use "${n}" anyway? (y/N)`, ''))) continue;
+    }
   } else if (t) {
     console.log(`  • "${n}" is already on this board. If that's someone else, re-run with a different --name.`);
   }

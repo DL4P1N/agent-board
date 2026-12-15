@@ -120,6 +120,8 @@ It prints the web board link and the join command for teammates. See [docs/hosti
 git clone https://github.com/DL4P1N/agent-board && cd agent-board
 npm run join -- --url http://<host-ip>:4000/b/<board> --token <token>
 ```
+PowerShell says running scripts is disabled? Use `npm.cmd run join -- ...` instead.
+
 Use the join command the host gives you (it's also in the web board's *Setup* step 1). Join asks your name, your AI tool(s) and where your copy of the project repo is, then tells you exactly what to type. Then open the project repo in your tool and start the board:
 
 | Tool | How to start |

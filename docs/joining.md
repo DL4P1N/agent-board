@@ -20,6 +20,8 @@ For teammates. The host runs the board ([hosting](hosting.md)); you connect your
    ```
    npm run join -- --url http://<host-ip>:4000/b/<board> --token <token>
    ```
+   PowerShell says running scripts is disabled? Use `npm.cmd run join -- ...` instead (same arguments).
+
    Join asks your name, which AI tool(s) you use, and where your copy of the project repo is. It connects each tool, installs its `/board` shortcut and tests the connection. At the end it tells you exactly what to type.
 
 3. **Open the project repo in your AI tool** and start the board:

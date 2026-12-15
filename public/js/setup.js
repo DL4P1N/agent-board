@@ -103,7 +103,7 @@ function inviteText() {
   const L = ['Join our team board (Agent Board). On your laptop:', ''];
   let n = 1;
   L.push(`${n++}. First time only, get the board tool:`, `   ${su.clone_command || 'git clone https://github.com/DL4P1N/agent-board && cd agent-board'}`, '   (already have an agent-board folder, or an older claude-board one? run git pull in it)');
-  L.push(`${n++}. In the agent-board folder, connect your laptop (it asks your name, AI tool and project folder):`, `   ${join}`);
+  L.push(`${n++}. In the agent-board folder, connect your laptop (it asks your name, AI tool and project folder):`, `   ${join}`, '   (PowerShell says running scripts is disabled? Use npm.cmd run join -- ... instead)');
   // The same board on this laptop's other addresses (a wired and a wifi one): for a teammate whose network can't reach the first.
   for (const a of (su.join_commands || []).slice(1).filter((x) => x.ip !== 'localhost' && !/^virtual/i.test(x.label))) L.push(`   If that doesn't connect (${addrText(a).replace(/^Works /, 'works ')}):`, `   ${a.command}`);
   if (S.repo) L.push(`${n++}. Get the project repo (if you don't have it yet):`, `   git clone -- ${shellArg(S.repo)}`);

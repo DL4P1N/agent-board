@@ -83,7 +83,7 @@ const stub = http.createServer((req, res) => {
     const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (req.url === '/api/state') return send(200, { presence: [], tasks: [], events: [], settings: {}, board: { name: 'Stub' } });
     const m = req.url.match(/^\/api\/names\/([^?]+)/);
-    if (m && req.method === 'GET') return send(200, m[1] === 'vera' ? { name: 'vera', taken: true, holders: [{ agent: 'vera', person: 'vera', connected: false, online: false }] } : { name: m[1], taken: false, holders: [] });
+    if (m && req.method === 'GET') return send(200, m[1] === 'vera' ? { name: 'vera', taken: true, holders: [{ agent: 'vera', person: 'vera', connected: false, online: false }] } : m[1] === 'dana' ? { name: 'dana', taken: true, holders: [{ agent: null, person: 'dana', human: true, client: 'on the web board', connected: true, online: true }] } : { name: m[1], taken: false, holders: [] });
     if (m && req.method === 'POST') return send(200, { name: m[1], taken: false, holders: [], reserved: true });
     send(404, { error: 'not found' });
   });
@@ -104,7 +104,6 @@ const reserve = await runAsync(ls2.env, ['--url', stubUrl, '--token', TOKEN, '--
 const post = seen.find((s) => s.method === 'POST' && s.url === '/api/names/yuri');
 const pb = post ? JSON.parse(post.body) : {};
 check('names API: join reserves its agent name with laptop and person', !!post && /^[a-z0-9]{8,16}$/.test(pb.laptop || '') && pb.person === 'yuri' && post.auth === `Bearer ${TOKEN}` && !/already on this board/.test(reserve.out), JSON.stringify(seen.map((s) => `${s.method} ${s.url} ${s.body}`)));
-stub.close();
 check('names API missing (this board answers 404): join still works, no warning for a free name', free.status === 0);
 
 // ---- ONB-8:a changed name is announced ----
@@ -155,6 +154,21 @@ check('a tool typo asks again, suggesting the closest tool', /Did you mean copil
 check('no plan question for Copilot CLI (every plan is 1 task)', !/Which plan is/.test(a1.out));
 check('the interactive join finishes as uma', /You're in as "uma"/.test(a1.out), `${a1.answered} answered\n${a1.out.slice(-600)}`);
 
+// U6: a person on the web board is probably the one joining: the question defaults to Yes. An agent on another laptop keeps No.
+const a3 = await converse(envFor('ask-dana').env, ['--url', stubUrl, '--token', TOKEN, '--wait', '0'], [
+  [/Your name on the board[^\n]*: /, 'dana'],
+  [/Use "dana"\? \(Y\/n\): /, ''],
+  [/Tool\(s\), comma-separated[^\n]*: /, null],
+]);
+check('a name held only by a person on the web board: says it\'s probably you, Enter keeps it', /That's probably you, if you opened the board as dana/.test(a3.out) && !/Use "dana" anyway/.test(a3.out) && a3.answered === 3, a3.out.slice(0, 600));
+const a4 = await converse(envFor('ask-vera').env, ['--url', stubUrl, '--token', TOKEN, '--wait', '0'], [
+  [/Your name on the board[^\n]*: /, 'vera'],
+  [/Use "vera" anyway\? \(y\/N\): /, ''],
+  [/Your name on the board[^\n]*: /, null],
+]);
+check('a name an agent on another laptop holds: still defaults to No (asks for a name again)', a4.answered === 3 && !/probably you/.test(a4.out), a4.out.slice(0, 600));
+
+stub.close();
 // Claude Code: the plan defaults to Pro, the repo prompt says what a blank skips, the repo defaults to
 // the folder join was started from. Stopped at the repo question, so nothing is set up for Claude.
 const l6 = envFor('ask2', { INIT_CWD: repo });
