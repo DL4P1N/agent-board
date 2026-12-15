@@ -92,6 +92,28 @@ const repoHost = () => {
   if (scp) return scp[1].toLowerCase();
   try { const u = new URL(r); return /^(https?|ssh|git):$/.test(u.protocol) ? u.hostname.toLowerCase() : ''; } catch { return ''; }
 };
+// The project repo setting's "owner/name" (lower case), or '' (unset, a local folder). "team/app" alone is on github.com.
+const repoSlug = () => {
+  const r = String(state.settings?.repo || '').trim();
+  const scp = r.match(/^[\w.~+-]+@[A-Za-z0-9][\w.-]*:(.*)$/);
+  let p = scp ? scp[1] : /^[\w.][\w.-]*\/[\w.-]+$/.test(r) ? r : '';
+  if (!scp && !p) try { const u = new URL(r); if (/^(https?|ssh|git):$/.test(u.protocol)) p = u.pathname; } catch {}
+  const m = p.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').match(/^([\w.-]+)\/([\w.-]+)$/);
+  return m ? `${m[1]}/${m[2]}`.toLowerCase() : '';
+};
+// What a task's PR pill calls its link: "PR" for a pull request in the project repo itself; "owner/name#12" for one
+// in another repo on github.com or the repo's host (with no repo setting, any: the board can't tell it is the team's,
+// and the status beside it is that repo's); the host for a link anywhere else. So a pill never passes for the team's PR.
+function prLabel(url) {
+  let u; try { u = new URL(url); } catch { return 'link'; }
+  const gh = (h) => (h === 'www.github.com' ? 'github.com' : h);
+  const host = gh(u.hostname.toLowerCase());
+  const own = repoSlug(); const ownHost = gh(repoHost()) || (own ? 'github.com' : '');
+  const m = u.pathname.match(/^\/([\w.-]+)\/([\w.-]+)(?:\/pull\/(\d+))?/);
+  if ((host !== 'github.com' && host !== ownHost) || !m) return short(host, 40);
+  if (own && host === ownHost && `${m[1]}/${m[2]}`.toLowerCase() === own) return 'PR';
+  return short(`${m[1]}/${m[2]}${m[3] ? `#${m[3]}` : ''}`, 40);
+}
 // Escape-then-format: split raw text into tokens, escape each, linkify #ids and @names. A pull request's address on
 // github.com or the project repo's host reads "PR #49" (the address is its tooltip); one on any other host shows its
 // address, so a link can't pass for the team's PR.
@@ -403,5 +425,5 @@ function refocusAfter(dlg, back) {
 
 export { agentRoot, ago, announce, canMove, cardRects, clock, cmdBox, dropDrafts, easeHeight, esc, fmt, focusMark, fullTime, glide, hasDraft, hs, hue,
   instantly, isHttps, isMe, isStale, isWebUrl, knownPeople, leave, mentionsLite, mentionsMe, motion, moveCards, nameHash,
-  nameTag, noteMove, ownerOffline, patch, plural, refocusAfter, refreshTimes, reveal, root, setText, short, snapCards, stashDrafts, taskById, timeEl,
+  nameTag, noteMove, ownerOffline, patch, plural, prLabel, refocusAfter, refreshTimes, reveal, root, setText, short, snapCards, stashDrafts, taskById, timeEl,
   toast, when, who, youTag };

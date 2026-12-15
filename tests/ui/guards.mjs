@@ -23,7 +23,8 @@ const p2 = await bob('create_task', { title: 'Idea: dark mode' });
 
 const browser = await launchBrowser({ headless: true, defaultViewport: { width: 1440, height: 900 } });
 const until = (page, fn, arg, timeout = 8000) => page.waitForFunction(fn, { timeout, polling: 100 }, arg).then(() => true).catch(() => false);
-// What the page's fetch does differently: window.__integrator is added to /api/state's settings, window.__down makes
+// What the page's fetch does differently: window.__integrator is added to /api/state's settings, window.__pr to its
+// tasks with a PR link, window.__down makes
 // /api/state answer 503, and /api/token/rotate is answered here (counted in window.__rot). setInterval is recorded.
 const wrap = () => {
   window.__hits = []; window.__xss = (n) => window.__hits.push(n);
@@ -36,7 +37,13 @@ const wrap = () => {
     if (isState && window.__down) return json({ error: 'test: the board is down' }, 503);
     if (/\/api\/token\/rotate$/.test(url)) { window.__rot++; await new Promise((r) => setTimeout(r, 400)); return json({ token: 'testtok' }); }
     const r = await f(u, o);
-    if (isState && r.ok && window.__integrator) { const s = await r.json(); s.settings = { ...s.settings, integrator: window.__integrator }; return json(s); }
+    if (isState && r.ok && (window.__integrator || window.__pr)) {
+      const s = await r.json();
+      if (window.__integrator) s.settings = { ...s.settings, integrator: window.__integrator };
+      // window.__pr: a pull request status (as gh would give it) for every task with a PR link.
+      if (window.__pr) s.tasks = s.tasks.map((t) => (t.pr_url ? { ...t, pr: { url: t.pr_url, ...window.__pr } } : t));
+      return json(s);
+    }
     return r;
   };
 };
@@ -66,6 +73,29 @@ try {
     check('a hostile integrator name shows as text in the Merges tooltip', r.title.includes(`(${evil} is away`), r.title);
     check('and nothing of it became HTML or ran', !r.img && !r.pwn && !r.ran, JSON.stringify(r));
     check('integrator page: no page errors', !errs.length, errs.join(' | '));
+    await page.close();
+  }
+
+  // ---- a card's PR pill says where it leads (review 3, S7) ----
+  // It read "PR" whatever the link, and with no repo setting someone else's PR read "PR · approved · checks ✓".
+  {
+    const mk = async (title, pr_url) => { const t = await human('/tasks', 'POST', { title }); await human(`/tasks/${t.id}`, 'PATCH', { pr_url }); return t.id; };
+    const other = await mk('PR pill: another repo', 'https://github.com/someone/else/pull/7');
+    const away = await mk('PR pill: another host', 'https://evil.example/sign-in');
+    const own = await mk('PR pill: the project repo', 'https://github.com/team/vote-app/pull/3');
+    const { page, errs } = await open();
+    await page.evaluate(() => { window.__pr = { state: 'OPEN', review: 'APPROVED', checks: 'pass' }; return load(); });
+    const pills = () => page.evaluate((ids) => ids.map((id) => { const a = document.querySelector(`.card[data-id="${id}"] a.pill[data-fk="pr-${id}"]`); return a ? `${a.textContent} | ${a.title}` : null; }), [other, away, own]);
+    await until(page, (id) => /approved/.test(document.querySelector(`.card[data-id="${id}"] a.pill`)?.textContent || ''), other);
+    const [o1, a1, w1] = await pills();
+    check('PR pill, no repo setting: a pull request names its repo, beside its status', /^someone\/else#7 · approved · checks ✓ \| /.test(o1 || '') && (w1 || '').startsWith('team/vote-app#3 · approved'), `${o1} / ${w1}`);
+    check('PR pill: a link on another host names the host (and the address is in its tooltip)', /^evil\.example · approved/.test(a1 || '') && (a1 || '').includes('evil.example/sign-in'), a1);
+    await human('/settings', 'PUT', { repo: 'https://github.com/team/vote-app' });
+    await until(page, (id) => /^PR\b/.test(document.querySelector(`.card[data-id="${id}"] a.pill`)?.textContent || ''), own);
+    const [o2, a2, w2] = await pills();
+    check('PR pill, with a repo setting: one in the project repo reads "PR", another repo\'s still names it', /^PR · approved/.test(w2 || '') && /^someone\/else#7/.test(o2 || '') && /^evil\.example/.test(a2 || ''), `${w2} / ${o2} / ${a2}`);
+    await human('/settings', 'PUT', { repo: '' });
+    check('PR pill page: no page errors', !errs.length, errs.join(' | '));
     await page.close();
   }
 

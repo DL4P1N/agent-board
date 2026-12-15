@@ -5,7 +5,7 @@ import './agents.js';
 import { $, COL_DESC, COL_EMPTY, COL_SHOWN, COLS, DONE_SHOWN, FROZEN_DESC, HOLDING, LABEL, me, PAST_DESC, SIZE_TIP, state,
   STATUSES, store, ui } from './state.js';
 import { agentRoot, ago, canMove, cardRects, esc, fmt, fullTime, hs, isHttps, isStale, isWebUrl, moveCards, nameTag,
-  noteMove, ownerOffline, patch, plural, root, short, taskById, timeEl, toast, when } from './helpers.js';
+  noteMove, ownerOffline, patch, plural, prLabel, root, short, taskById, timeEl, toast, when } from './helpers.js';
 import { act, api, scheduleReload } from './data.js';
 import { agentInfo, agentLimited, approvalWait, claimHold, clientOf, colOf, filterRoot, inPass, people, questionFor, setupShown, taskVisible,
   timeNow } from './derived.js';
@@ -98,7 +98,8 @@ function prInfo(t) {
   const p = t.pr || {};
   const r = prInfoBase(url, p);
   r.failing = Array.isArray(p.failing) ? p.failing : [];
-  r.tip = `Open the pull request${r.text ? ` (${r.text})` : ''}${r.failing.length ? `. Failing: ${r.failing.join(', ')}` : ''}${p.conflict ? '. It conflicts with main: the author has to merge main into the branch and resolve it' : p.behind ? '. main has moved on since: update the branch before merging' : ''}`;
+  r.label = prLabel(url);
+  r.tip = `Open ${r.label === 'PR' ? 'the pull request' : r.label} (${short(url.replace(/^https?:\/\//i, ''), 120)})${r.text ? `: ${r.text}` : ''}${r.failing.length ? `. Failing: ${r.failing.join(', ')}` : ''}${p.conflict ? '. It conflicts with main: the author has to merge main into the branch and resolve it' : p.behind ? '. main has moved on since: update the branch before merging' : ''}`;
   return r;
 }
 function prInfoBase(url, p) {
@@ -171,7 +172,7 @@ function card(t) {
       ${rsv ? (() => { const away = ownerOffline({ assignee: t.reserved_for }) || agentLimited(t.reserved_for);
         return away ? `<span class="pill rsv" title="Reserved for ${esc(t.reserved_for)}, who isn't around (offline or out of usage), so any agent may take it">reserved for ${esc(t.reserved_for)} · away, open to anyone</span>`
           : `<span class="pill rsv" title="Reserved: only ${esc(t.reserved_for)} can claim it, and it's listed first for them">reserved for ${esc(t.reserved_for)}</span>`; })() : ''}
-      ${pr ? `<a class="pill ${pr.cls}" href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer" data-fk="pr-${t.id}" title="${esc(pr.tip)}">PR${pr.text ? ' · ' + esc(pr.text) : ''}</a>` : ''}
+      ${pr ? `<a class="pill ${pr.cls}" href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer" data-fk="pr-${t.id}" title="${esc(pr.tip)}">${esc(pr.label)}${pr.text ? ' · ' + esc(pr.text) : ''}</a>` : ''}
       ${merging ? `<span class="pill role" title="${esc(t.reviewer)} is reviewing and merging it">merging: ${esc(t.reviewer)}</span>` : ''}
       ${t.assignee ? `<span class="pc" ${hs(t.assignee)} title="Assigned to ${esc(t.assignee)}">${esc(t.assignee)}</span>` : t.status !== 'done' && t.status !== 'open' && !prop ? '<span class="pill warn" title="Nobody holds this task: open it to pick who it is for, or move it back to Open">unassigned</span>' : ''}
       ${t.status === 'claimed' ? '<span title="Claimed: an agent picked it up but hasn’t started yet">claimed, not started</span>' : ''}
