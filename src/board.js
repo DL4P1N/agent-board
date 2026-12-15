@@ -12,6 +12,8 @@ const STALE_MS = 15 * 60 * 1000;
 const AGENT_ONLINE_MS = 10 * 60 * 1000;
 // A last-seen time (an agent's, its laptop's, its name's) newer than this isn't written again.
 const SEEN_EVERY_MS = 10 * 1000;
+// How long what relevantTo reads for every waiting agent may be used again while nothing is written (relevanceBase).
+const RELEVANCE_MS = 250;
 // A helper (subagent, "<agent>/<as>") with no call for this long counts as gone; BOARD_HELPER_IDLE_MS lets tests shorten it.
 const HELPER_IDLE_MS = Number(process.env.BOARD_HELPER_IDLE_MS) || AGENT_ONLINE_MS;
 // Helpers finished or idle for longer than this drop out of /api/state.
@@ -627,12 +629,11 @@ export class Board {
   // reopened task while it has a free slot. File locks, other agents' claims, status moves and notes don't.
   relevantTo(agent) {
     const me = agentRootOf(normName(agent));
-    const tasks = this.listTasks();
+    const { tasks, s, active, integratorAway } = this.relevanceBase();
     const held = tasks.filter((t) => sameTeam(me, t.assignee) || (t.reviewer && sameTeam(me, t.reviewer)));
     const mine = new Set([...held.map((t) => t.id), ...held.flatMap((t) => t.depends_on)]);
-    const s = this.getSettings();
-    const merges = !s.integrator || s.integrator === ANYONE || s.integrator === me || !this.isAvailable(s.integrator);
-    const cap = this.capacity(me);
+    const merges = !s.integrator || s.integrator === ANYONE || s.integrator === me || integratorAway;
+    const cap = this.capacity(me, { active: active.get(normName(me)) || 0 });
     const room = cap.active < cap.slots;
     return (e) => {
       if ((e.data?.mentions || []).some((m) => BROADCAST.includes(m) || agentRootOf(normName(m)) === me)) return true;
@@ -649,17 +650,40 @@ export class Board {
     };
   }
 
+  // What relevantTo reads that is the same for every agent: the task list, the settings, how many tasks each agent
+  // holds, whether a named integrator is away. An event wakes every waiting agent at once, so it is read once for all
+  // of them: kept while nothing at all was written (quiet writes included: one can bring the integrator back) and
+  // for RELEVANCE_MS at most (online goes by the clock).
+  relevanceBase() {
+    this.changeStmt ||= this.db.prepare('SELECT total_changes() AS n');
+    const key = `${this.changeStmt.get().n}:${this.dataVersion()}`;
+    const now = Date.now();
+    const c = this.relevanceCache;
+    if (c && c.key === key && now - c.at >= 0 && now - c.at < RELEVANCE_MS) return c;
+    const tasks = this.listTasks();
+    const s = this.getSettings();
+    const integratorAway = !!s.integrator && s.integrator !== ANYONE && !this.isAvailable(s.integrator);
+    return (this.relevanceCache = { key, at: now, tasks, s, active: activeCounts(tasks), integratorAway });
+  }
+
   // Long-poll: resolve as soon as matching events exist, or after timeoutMs.
-  async waitForEvents(filter, timeoutMs, signal) {
+  // wake: wait_for_events(relevant_only)'s test, a function returning relevantTo(agent) as the board stands. Events
+  // that come in are then checked together after the debounce, and only one that concerns the agent ends the wait;
+  // if none does, filter.since moves past them (the caller reads it back as its cursor) and the wait goes on. The
+  // same as reading them, filtering them and waiting again, without a query and a wake-up per waiting agent and event.
+  async waitForEvents(filter, timeoutMs, signal, wake = null) {
     if (this.closed) return [];
     const now = this.events(filter);
     if (now.length) return now;
     return new Promise((resolve) => {
       let done = false;
+      let debounce = null;
+      const pending = [];
       const finish = () => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        clearTimeout(debounce);
         this.bus.off('event', onEvent);
         signal?.removeEventListener?.('abort', finish);
         this.waiters.delete(finish);
@@ -676,7 +700,17 @@ export class Board {
         if (filter.exclude_author && ev.author === filter.exclude_author) return;
         if (!this.canSee(ev, filter.direct)) return;
         // small debounce so bursts arrive together
-        setTimeout(finish, 250);
+        pending.push(ev);
+        debounce ||= setTimeout(check, 250);
+      };
+      const check = () => {
+        debounce = null;
+        if (done) return;
+        let concerns = true;
+        if (wake && !this.closed) { try { concerns = pending.some(wake()); } catch {} }
+        if (concerns) return finish();
+        filter.since = pending.at(-1).id;
+        pending.length = 0;
       };
       const timer = setTimeout(finish, timeoutMs);
       this.bus.on('event', onEvent);

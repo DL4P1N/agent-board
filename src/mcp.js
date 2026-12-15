@@ -191,10 +191,15 @@ export function buildMcpServer(board, baseAgent, { tokenCurrent = () => true } =
       let cursor = cursor0;
       // Without relevant_only the first events end the wait; with it, events that don't concern this agent move the
       // cursor on and the wait goes on until something does (or the time is up).
+      // The board checks events that come in while it waits with the same test (wake), so only one that concerns this
+      // agent wakes it; those that don't move the wait's since (and so the cursor) past them.
+      const wake = relevant_only ? () => board.relevantTo(baseAgent) : null;
       for (;;) {
-        const events = await board.waitForEvents({ ...filter, since: cursor }, Math.max(0, until - Date.now()), extra?.signal);
+        const f = { ...filter, since: cursor };
+        const events = await board.waitForEvents(f, Math.max(0, until - Date.now()), extra?.signal, wake);
         // The token was rotated while this waited (that ends every wait): nothing that came after is for it.
         if (!tokenCurrent()) throw new Error(TOKEN_ROTATED);
+        cursor = f.since;
         if (!events.length) break;
         cursor = events.at(-1).id;
         const shown = relevant_only ? events.filter(board.relevantTo(baseAgent)) : events;
