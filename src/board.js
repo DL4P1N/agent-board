@@ -28,6 +28,8 @@ const ACTIVITY_MS = 30 * 60 * 1000;
 // A task in review this long with nobody on it (no claim_review) is "stalled": the web board flags it, and during the
 // feature freeze any agent may take it.
 const REVIEW_STALL_MIN = 10;
+// After a restore from a backup, agents' next_action says to pick their work up again for this long.
+const RESTORED_MS = 30 * 60e3;
 // A refused lock is remembered this long (locks last an hour at most): the agent hears when the paths free.
 const LOCK_WAIT_MS = 2 * 3600e3;
 // no_deadline: the humans chose "No demo time" (the web board stops suggesting one, for everyone).
@@ -826,7 +828,7 @@ export class Board {
   claimTask(author, id) {
     this.assertOwnName(author);
     const task = this.getTask(id);
-    if (!task) throw new Error(`task #${id} not found`);
+    if (!task) throw this.notFound(id);
     const gate = this.claimGate(task);
     if (gate) throw new Error(gate);
     const refusal = claimRefusal({
@@ -852,6 +854,19 @@ export class Board {
     return { ...this.getTask(id), before_review: "Before moving it to review: run the repo's checks locally (lint, typecheck, tests, build — see package.json scripts and .github/workflows) and fix what fails, so it passes review the first time." };
   }
 
+  // The board was restored from a backup in the last RESTORED_MS (scripts/restore.mjs marks it): {at, backup}, else null.
+  restored() {
+    let r = null;
+    try { r = JSON.parse(this.db.prepare("SELECT value FROM settings WHERE key = '_restored'").get()?.value || 'null'); } catch {}
+    return r && Date.now() - r.at < RESTORED_MS ? r : null;
+  }
+
+  // "task #5 not found", and after a restore that it may be one of the tasks the restore dropped.
+  notFound(id) {
+    const r = this.restored();
+    return new Error(`task #${id} not found${r ? `. The board was restored from a backup made ${r.backup}: if you were working on #${id}, it was created after that backup, so create it again (create_task) and carry on under its new number` : ''}`);
+  }
+
   updateTask(author, id, { status, note, branch, title, description, priority, assignee, size, reserved_for, pr_url, force }, { human = false } = {}) {
     if (!human) this.assertOwnName(author);
     if (branch != null && typeof branch !== 'string') throw new Error('branch must be text');
@@ -860,7 +875,7 @@ export class Board {
     if (note) note = capText(String(note), 'note');
     if (reserved_for !== undefined) reserved_for = reserveName(reserved_for);
     const task = this.getTask(id);
-    if (!task) throw new Error(`task #${id} not found`);
+    if (!task) throw this.notFound(id);
     // The owner as stored ("  " is nobody), before any check looks at it.
     if (assignee !== undefined) assignee = normName(assignee) || null;
     const owner = !!task.assignee && sameTeam(author, task.assignee);
@@ -1947,6 +1962,14 @@ export class Board {
       steps.push(`Your task was taken over while you were away: ${lost.map(line).join('; ')}. Stop working on it and don't push to its branch; if you have work for it that isn't pushed, post to whoever holds it now.`);
     }
     // Answers to its questions that weren't about a task (on a blocked task they come with the task, below).
+    // Restored from a backup lately: what this agent did after the backup is gone from the board. Until it does
+    // something on the board again (claims, updates, posts) it is nudged to pick its work up first.
+    const restore = this.restored();
+    if (restore) {
+      steps.push(`The board was restored from a backup made ${restore.backup} (at ${clock(restore.at)}): what was done after that backup is gone from the board, not from git. Before taking new work, pick up what you were working on: claim_task it again, set its branch and pr_url again (update_task; move it to review if it was in review), and create_task again for tasks that are missing (they get new numbers). Check list_tasks for what is there. If you had nothing going, carry on as usual.`);
+      const since = this.db.prepare("SELECT 1 FROM events WHERE ts > ? AND (author = ? OR author LIKE ? ESCAPE '\\') LIMIT 1").get(restore.at, root, likeEscape(root) + '/%');
+      if (!since) act('the board was restored from a backup');
+    }
     const answeredQs = this.pendingAnswers(root);
     if (answeredQs.length) steps.push(`A human answered your question${answeredQs.length > 1 ? 's' : ''}: ${answeredQs.map((q) => `${quoted(q.question, 200)} → ${q.answered_by}: ${quoted(q.answer, 400)}`).join('; ')}. Act on it (it's their decision), and say in the chat what you'll do if the team should know.`);
     if (phase === 'needs_goal') {

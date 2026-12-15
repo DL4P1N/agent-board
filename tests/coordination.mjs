@@ -636,6 +636,22 @@ for (const b of boards) b.close();
   check('U3: an unlock mentions the waiting agent whose paths are now all free, not one still waiting on another lock', un.length === 1 && /free now for @dee$/.test(un[0]), JSON.stringify(un));
 }
 
+// ================= Review 3 U4: after a restore, agents pick their work up again =================
+{
+  const b = fresh();
+  join(b, 'bo');
+  const t = b.createTask('dana', { title: 'Schema', size: 'S' }, { human: true });
+  // What scripts/restore.mjs leaves (tests/ops.mjs runs the real restore).
+  setRaw(b, '_restored', JSON.stringify({ at: Date.now() - 1000, backup: '2026-01-01 10:00:00 UTC' }));
+  const g = b.nextAction('bo');
+  check('U4: next_action after a restore says to re-claim, set branch and PR again and re-create missing tasks before new work', /restored from a backup made 2026-01-01 10:00:00 UTC/.test(g.next_action) && /claim_task it again/.test(g.next_action) && /pr_url/.test(g.next_action) && /create_task again/.test(g.next_action) && g.actionable, g.next_action);
+  check('U4: a task the restore dropped: "not found" says to create it again', /not found\. The board was restored from a backup made .* create it again \(create_task\)/.test(refusal(() => b.updateTask('bo', 999, { status: 'review' }))));
+  b.claimTask('bo', t.id);
+  check('U4: once the agent acts on the board again, the restore no longer makes next_action actionable by itself', !b.nextAction('bo').reason.includes('restored'), b.nextAction('bo').reason);
+  setRaw(b, '_restored', JSON.stringify({ at: Date.now() - 31 * 60e3, backup: '2026-01-01 10:00:00 UTC' }));
+  check('U4: …and after 30 minutes it isn\'t mentioned any more', !/restored from a backup/.test(next(b, 'bo')) && refusal(() => b.updateTask('bo', 999, {})) === 'task #999 not found', next(b, 'bo'));
+}
+
 // ================= HTTP: event roles, names across roles, the Stop hook (M2a, M2b) =================
 const board = await startBoard();
 const AGENT_TOKEN = agentTokenFor(board.token);

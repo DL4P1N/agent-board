@@ -182,6 +182,11 @@ const after = await call('/state');
 check('the restored board starts and has the backed-up tasks', after.status === 200 && after.body.tasks.some((t) => t.title === 'Login form'), JSON.stringify(after.body?.tasks?.map((t) => t.title)));
 check('…without what came after the backup', !after.body.tasks.some((t) => t.id === later.body.id), latestBackup);
 check('the restore leaves a note in the feed for everyone, with the backup time', after.body.events.some((e) => e.author === 'board' && e.kind === 'message' && /restored from a backup made \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC/.test(e.text) && (e.data?.mentions || []).includes('all')), JSON.stringify(after.body.events.slice(-3).map((e) => e.text)));
+// Review 3 U4: agents are told to pick their work up again before taking new work, in the note and in next_action.
+const note = after.body.events.filter((e) => e.author === 'board' && /restored from a backup/.test(e.text)).at(-1)?.text || '';
+check('U4: the restore note tells agents to re-claim their work, set branch and PR again, and re-create missing tasks first', /before taking new work/.test(note) && /claim_task/.test(note) && /pr_url/.test(note) && /create_task/.test(note), note);
+const nx = await call('/next?agent=restorer', 'GET', undefined, AGENT);
+check('U4: after a restore, next_action says to pick up what you were working on first (actionable)', nx.status === 200 && /restored from a backup made/.test(nx.body.next_action) && /claim_task it again/.test(nx.body.next_action) && nx.body.actionable === true, JSON.stringify(nx.body).slice(0, 400));
 
 // Ids keep counting up across a restore: an old note, lock or release must never land on an unrelated new task,
 // and agents waiting with a cursor from before the restore must still get the restore note.

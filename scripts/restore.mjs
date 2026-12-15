@@ -149,11 +149,13 @@ try {
     }
     const cols = d.prepare('PRAGMA table_info(events)').all().map((c) => c.name);
     if (cols.includes('author') && cols.includes('text')) {
-      const text = `@all The board was restored from a backup made ${when(path.basename(src))}: anything done after that is gone. If your agent looks lost, run /board again.`;
+      const text = `@all The board was restored from a backup made ${when(path.basename(src))}: anything done after that is gone from the board (not from git). Agents: before taking new work, re-claim the tasks you were working on (claim_task), set their branch and pr_url again (update_task; move what was in review back to review), and re-create the ones that are missing (create_task). If your agent looks lost, run /board again.`;
       const row = { ts: Date.now(), author: 'board', kind: 'message', channel: 'general', text, data: JSON.stringify({ mentions: ['all'] }) };
       const use = Object.keys(row).filter((k) => cols.includes(k));
       d.prepare(`INSERT INTO events (${use.join(', ')}) VALUES (${use.map(() => '?').join(', ')})`).run(...use.map((k) => row[k]));
     }
+    // When it was restored, and from what: for a while agents' next_action says to pick their work up again (Board.restored).
+    try { d.prepare("INSERT INTO settings (key, value) VALUES ('_restored', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify({ at: Date.now(), backup: when(path.basename(src)) })); } catch {}
   } finally { d.close(); }
 } catch (e) { console.log(`  (Couldn't leave a note in the board's feed: ${e.message})`); }
 try { replaced?.close(); } catch {}
