@@ -159,6 +159,12 @@ const MIGRATIONS = [
   (b) => { if (!b.db.prepare('PRAGMA table_info(name_owners)').all().some((c) => c.name === 'joined_person')) b.db.exec('ALTER TABLE name_owners ADD COLUMN joined_person TEXT'); },
   // Version 8: the paths an agent was refused a lock on (lock_waits), so it hears when they free (see lockWaiters).
   (b) => b.db.exec('CREATE TABLE IF NOT EXISTS lock_waits (agent TEXT NOT NULL, path TEXT NOT NULL, task_id INTEGER, since INTEGER NOT NULL, PRIMARY KEY (agent, path))'),
+  // Version 9: task events are read by kind (takeovers, review bounces, the task stats, freeze settings) and tasks by
+  // status: without these indexes each of those reads every event, a cost that grows with the board's history.
+  (b) => b.db.exec(`
+    CREATE INDEX IF NOT EXISTS events_kind_task ON events(kind, task_id);
+    CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
+  `),
 ];
 
 export class Board {
@@ -470,8 +476,10 @@ export class Board {
 
   // The agent's (or its helpers') last chat message: {id, ts}, zeros when none. Mentions and answers count as reacted
   // to once it has posted after them (a lock or a claim isn't an answer, M6).
+  // "+kind": most events are messages, so the events(kind, task_id) index would only slow this down (a plain scan is
+  // faster than following the index to every message).
   lastSaid(me) {
-    return this.db.prepare("SELECT COALESCE(MAX(id), 0) AS id, COALESCE(MAX(ts), 0) AS ts FROM events WHERE kind = 'message' AND (author = ? OR author LIKE ? ESCAPE '\\')").get(me, likeEscape(me) + '/%');
+    return this.db.prepare("SELECT COALESCE(MAX(id), 0) AS id, COALESCE(MAX(ts), 0) AS ts FROM events WHERE +kind = 'message' AND (author = ? OR author LIKE ? ESCAPE '\\')").get(me, likeEscape(me) + '/%');
   }
 
   // Chat messages that @mention this agent (by its name, or its person's), written by someone else in the last 30
@@ -480,7 +488,8 @@ export class Board {
     const me = agentRootOf(normName(agent));
     if (!me) return [];
     const lastOwn = this.lastSaid(me).id;
-    const rows = this.db.prepare("SELECT * FROM events WHERE id > ? AND ts > ? AND kind = 'message' AND channel != ? AND author != 'board' AND data IS NOT NULL ORDER BY id DESC LIMIT 200")
+    // "+kind" keeps this on the newest events by id (the kind index would read every message, then sort them).
+    const rows = this.db.prepare("SELECT * FROM events WHERE id > ? AND ts > ? AND +kind = 'message' AND channel != ? AND author != 'board' AND data IS NOT NULL ORDER BY id DESC LIMIT 200")
       .all(lastOwn, Date.now() - 30 * 60e3, DIRECT).map(rowToEvent);
     return rows.filter((e) => !sameTeam(e.author, me) && (e.data?.mentions || []).some((m) => agentRootOf(normName(m)) === me)).slice(0, 5).reverse();
   }
