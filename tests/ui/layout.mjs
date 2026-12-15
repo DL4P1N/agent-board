@@ -8,7 +8,7 @@
 // Run all suites with: npm test
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { ROOT, launchBrowser, shotsDir, finish } from '../helpers.mjs';
+import { ROOT, launchBrowser, shotsDir, finish, killTree } from '../helpers.mjs';
 
 const R = [];
 const check = (n, ok, x = '') => R.push(`${ok ? 'PASS' : 'FAIL'} ${n}${x !== '' ? ' — ' + x : ''}`);
@@ -20,11 +20,15 @@ const errors = [];
 const demo = spawn(process.execPath, [path.join(ROOT, 'scripts', 'demo.mjs'), '--static'], { stdio: ['pipe', 'pipe', 'inherit'] });
 let log = '';
 demo.stdout.on('data', (d) => { log += d; });
-const demoExit = new Promise((r) => demo.once('exit', r));
-process.once('exit', () => { try { demo.kill(); } catch {} });
-for (let i = 0; i < 300 && !/Data folder:/.test(log); i++) await sleep(100);
+let demoDone = false;
+const demoExit = new Promise((r) => demo.once('exit', (c) => { demoDone = true; r(c); }));
+// The demo and the board server it started, both (a plain kill on Windows ends only the demo, leaving its server).
+process.once('exit', () => killTree(demo));
+// Seeding the demo is a few hundred calls one after another: 35 to 65 s on a machine busy with other suites. Wait for
+// its ready line (or for it to end) rather than a fixed 30 s, which such a machine ran past.
+for (const t0 = Date.now(); !/Data folder:/.test(log) && !demoDone && Date.now() - t0 < 180e3;) await sleep(100);
 const url = log.match(/Board \(as "you"\):\s+(\S+)/)?.[1];
-if (!url) { console.log(`CRASH the demo did not start:\n${log}`); process.exit(1); }
+if (!url) { console.log(`CRASH the demo did not start${demoDone ? ' (it ended)' : ' in 3 minutes'}:\n${log}`); process.exit(1); }
 
 // A mouse (CI's headless Chrome is one; locally it can report touch), with software WebGL for the 3D room.
 const browser = await launchBrowser({ office: true, args: ['--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
