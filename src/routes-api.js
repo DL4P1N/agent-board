@@ -54,7 +54,8 @@ export function mountApiRoutes(api, { board, slug, registry, tokens, isDefault, 
 
   // Every open page reloads /api/state after each live event, so the answer is built once per change and shared:
   // one per kind of reader (humans get more), rebuilt after any board event (presence nudges included) or any
-  // write to the board's database, and at least every STATE_TTL_MS (online states and the deadline move with the
+  // write to the board's database but the quiet ones (last-seen times, see board.changeCount: every agent call
+  // would rebuild it), and at least every STATE_TTL_MS (online states, last-seen times and the deadline move with the
   // clock), and gzipped once for browsers that accept it. The JSON is the same as building it for each request.
   let version = 0;
   board.bus.on('event', () => { version++; });

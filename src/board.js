@@ -10,6 +10,8 @@ import { isRepoUrl } from './repo-url.js';
 
 const STALE_MS = 15 * 60 * 1000;
 const AGENT_ONLINE_MS = 10 * 60 * 1000;
+// A last-seen time (an agent's, its laptop's, its name's) newer than this isn't written again.
+const SEEN_EVERY_MS = 10 * 1000;
 // A helper (subagent, "<agent>/<as>") with no call for this long counts as gone; BOARD_HELPER_IDLE_MS lets tests shorten it.
 const HELPER_IDLE_MS = Number(process.env.BOARD_HELPER_IDLE_MS) || AGENT_ONLINE_MS;
 // Helpers finished or idle for longer than this drop out of /api/state.
@@ -167,6 +169,8 @@ export class Board {
     this.closed = false;
     // Task events (task_claimed, task_updated, …) written by this board: what the task stats cache keys on.
     this.taskEvents = 0;
+    // Rows changed by quiet writes (last-seen times, see quiet()): changeCount leaves them out.
+    this.quietChanges = 0;
     // Pull request status by URL ({state, review, checks}), filled in by the server's gh poller.
     this.prStatus = new Map();
     // CI on the project's main branch ({status: 'pass'|'fail'|'pending', failing, url, sha, title, at}), from the server's gh poller.
@@ -392,12 +396,21 @@ export class Board {
     return ev;
   }
 
-  // Moves whenever the database changes: rows this board wrote (total_changes) or a commit by another
-  // connection, e.g. a script (data_version). Anything cached from the database is stale once it moves.
+  // Moves whenever the board changes: rows this board wrote (total_changes, less the quiet ones) or a commit by
+  // another connection, e.g. a script (data_version). Anything cached from the database is stale once it moves.
+  // Quiet writes (see quiet()) only note that someone is still around, so a cache keyed on this (the shared
+  // /api/state answer) isn't rebuilt for every agent call; what they change shows once it is rebuilt anyway (it is
+  // at least every second, and a write that changes who is online also nudges the pages, see presenceChanged).
   // `dv`: a data_version already read, so a caller that compared it uses the same one in its key.
   changeCount(dv = this.dataVersion()) {
     this.changeStmt ||= this.db.prepare('SELECT total_changes() AS n');
-    return `${this.changeStmt.get().n}:${dv}`;
+    return `${this.changeStmt.get().n - this.quietChanges}:${dv}`;
+  }
+
+  // A write that only refreshes a last-seen time: left out of changeCount.
+  quiet(result) {
+    this.quietChanges += Number(result.changes);
+    return result;
   }
 
   // The data_version part alone: it moves only on another connection's commit, which can land between two reads.
@@ -1312,9 +1325,14 @@ export class Board {
     if (!root || root === 'anonymous' || root === 'board' || !['agent', 'human'].includes(kind)) return false;
     const prev = this.db.prepare('SELECT last_seen FROM presence_v2 WHERE name = ? AND kind = ?').get(root, kind);
     const now = Date.now();
-    this.db
+    // Seen moments ago: nothing to write (an agent calls the board many times a minute; online goes by minutes).
+    if (prev && now - prev.last_seen >= 0 && now - prev.last_seen < SEEN_EVERY_MS) return false;
+    const r = this.db
       .prepare('INSERT INTO presence_v2 (name, kind, last_seen) VALUES (?,?,?) ON CONFLICT(name, kind) DO UPDATE SET last_seen = excluded.last_seen')
       .run(root, kind, now);
+    // A newer time on a row it already had is a quiet write; one that brings an agent back online returns true, and
+    // the caller nudges the pages.
+    if (prev) this.quiet(r);
     return kind === 'agent' && (!prev || now - prev.last_seen >= AGENT_ONLINE_MS);
   }
 
@@ -1419,14 +1437,20 @@ export class Board {
     let seen = {};
     try { seen = JSON.parse(row.laptops || '{}') || {}; } catch {}
     const known = !!seen[laptop];
+    const fresh = known && now - seen[laptop] >= 0 && now - seen[laptop] < SEEN_EVERY_MS;
     seen[laptop] = now;
-    for (const k of Object.keys(seen)) if (now - seen[k] > AGENT_ONLINE_MS) delete seen[k];
+    let expired = false;
+    for (const k of Object.keys(seen)) if (now - seen[k] > AGENT_ONLINE_MS) { delete seen[k]; expired = true; }
     const n = Object.keys(seen).length;
     // Only a name whose agent has started (read the board) counts: names made up in MCP URLs never had a laptop of
     // their own. And at most 3 "@all" posts about it in 10 minutes: an agent token making up names can't flood the
     // feed or use up the alerts (the presence still shows each conflict).
     const conflictAt = n >= 2 && row.started_at ? row.conflict_at || now : null;
-    this.db.prepare("UPDATE presence_v2 SET laptops = ?, conflict_at = ? WHERE name = ? AND kind = 'agent'").run(JSON.stringify(seen), conflictAt, root);
+    // The same laptops as before with only newer times: not written while this laptop's is moments old, else quietly.
+    const same = known && !expired && conflictAt === (row.conflict_at ?? null);
+    if (same && fresh) return false;
+    const r = this.db.prepare("UPDATE presence_v2 SET laptops = ?, conflict_at = ? WHERE name = ? AND kind = 'agent'").run(JSON.stringify(seen), conflictAt, root);
+    if (same) this.quiet(r);
     this.conflictPosts = (this.conflictPosts || []).filter((t) => now - t < 10 * 60e3);
     if (conflictAt && !row.conflict_at && this.conflictPosts.length < 3) {
       this.conflictPosts.push(now);
@@ -1444,8 +1468,12 @@ export class Board {
     const row = this.db.prepare('SELECT * FROM name_owners WHERE name = ?').get(root);
     const now = Date.now();
     if (row && row.laptop !== laptop && this.ownerHolds(row)) return row;
-    this.db.prepare("INSERT INTO name_owners (name, laptop, person, via, seen_at) VALUES (?,?,?,'agent',?) ON CONFLICT(name) DO UPDATE SET laptop = excluded.laptop, person = COALESCE(excluded.person, person), via = 'agent', seen_at = excluded.seen_at")
+    // The owner calling again: only its last-seen time moves (a quiet write), and not at all while that is moments old.
+    const again = row && row.laptop === laptop && row.via === 'agent' && (!person || normName(person) === row.person);
+    if (again && now - row.seen_at >= 0 && now - row.seen_at < SEEN_EVERY_MS) return null;
+    const r = this.db.prepare("INSERT INTO name_owners (name, laptop, person, via, seen_at) VALUES (?,?,?,'agent',?) ON CONFLICT(name) DO UPDATE SET laptop = excluded.laptop, person = COALESCE(excluded.person, person), via = 'agent', seen_at = excluded.seen_at")
       .run(root, laptop, person ? normName(person) : null, now);
+    if (again) this.quiet(r);
     return null;
   }
 
@@ -1469,7 +1497,7 @@ export class Board {
   // A Stop-hook poll (/api/next, /api/events) from `laptop`: refreshes the name's lease if that laptop owns it.
   seenName(name, laptop) {
     if (!laptop) return;
-    this.db.prepare("UPDATE name_owners SET seen_at = ? WHERE name = ? AND laptop = ? AND via = 'agent'").run(Date.now(), agentRootOf(normName(name)), laptop);
+    this.quiet(this.db.prepare("UPDATE name_owners SET seen_at = ? WHERE name = ? AND laptop = ? AND via = 'agent'").run(Date.now(), agentRootOf(normName(name)), laptop));
   }
   clashText(name) {
     return `Another laptop is already using the name ${agentRootOf(normName(name))}, so this one can't claim or change tasks under it. Ask your human to re-run join with a different name.`;
@@ -1771,7 +1799,8 @@ export class Board {
     }
     const gone = !!prev.done_at || now - prev.last_seen >= HELPER_IDLE_MS;
     if (gone) this.db.prepare('UPDATE helpers SET started_at = ?, last_seen = ?, done_at = NULL, doing = NULL, doing_at = NULL WHERE parent = ? AND name = ?').run(now, now, parent, name);
-    else this.db.prepare('UPDATE helpers SET last_seen = ? WHERE parent = ? AND name = ?').run(now, parent, name);
+    // Still active: only its last-seen time moves, a quiet write (one coming back returns true: the caller nudges the pages).
+    else this.quiet(this.db.prepare('UPDATE helpers SET last_seen = ? WHERE parent = ? AND name = ?').run(now, parent, name));
     return gone;
   }
 
