@@ -538,12 +538,12 @@ function setupCopilotVSCode({ mcpUrl, dir }) {
   if (!dir) throw new Error('Copilot in VS Code is configured per repo: re-run with --repo <path-to-project-repo>.');
   const mcpPath = path.join(dir, '.vscode', 'mcp.json');
   refuseTracked(mcpPath, dir);
+  keepOutOfGit(mcpPath, true, dir, { token: true }); // it will hold the token, whoever made it
   const cfg = readConfig(mcpPath, dir);
   cfg.servers ??= {};
   cfg.servers.board = { type: 'http', url: mcpUrl };
   writeJson(mcpPath, cfg);
   ok(`connected VS Code to the board (${mcpPath})`);
-  keepOutOfGit(mcpPath, true, dir); // it holds the token now, whoever made it
 
   const promptPath = path.join(dir, '.github', 'prompts', 'board.prompt.md');
   const promptCreated = !fs.existsSync(promptPath);
@@ -640,25 +640,42 @@ function installOurFile(src, dest, what) {
 
 // Files join writes into the repo: keep them out of git without touching the repo's .gitignore. `ours`: join
 // created the file, or it now holds the agent token; any other file is the user's to decide on.
-function keepOutOfGit(file, ours, dir) {
+// `token`: the file is about to get the agent token, so this runs before it is written, and if git would still
+// see the file (a tracked .gitignore un-ignores it with "!.vscode/mcp.json" or "!*.json", and those rules outrank
+// info/exclude) it throws: nothing is written there.
+function keepOutOfGit(file, ours, dir, { token = false } = {}) {
   const rel = path.relative(dir, file).replace(/\\/g, '/');
   if (isTracked(rel, dir)) {
     console.log(`  • ${rel} is tracked by git, so join's change to it shows up in git status. Don't commit that change.`);
     return;
   }
-  if (!ours || run('git', ['-C', dir, 'check-ignore', '-q', '--', rel], true).status === 0) return; // or already ignored
+  const ignored = () => run('git', ['-C', dir, 'check-ignore', '-q', '--', rel], true).status;
+  if (!ours || ignored() === 0) return; // or already ignored
   // Worktrees share the main repo's info/exclude (it lives in the common git dir). Its patterns are relative to the
   // repo's top folder, which dir (--repo) may be below: the entry is that folder's prefix + rel, anchored with a leading /.
   const gitDir = run('git', ['-C', dir, 'rev-parse', '--git-common-dir'], true);
   const prefix = run('git', ['-C', dir, 'rev-parse', '--show-prefix'], true);
   if (gitDir.status !== 0 || prefix.status !== 0) return;
   const exclude = path.resolve(dir, gitDir.stdout.trim(), 'info', 'exclude');
-  const entry = `/${prefix.stdout.trim()}${rel}`;
-  const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-  if (!cur.split(/\r?\n/).includes(entry)) {
-    fs.mkdirSync(path.dirname(exclude), { recursive: true });
-    fs.appendFileSync(exclude, `${cur && !cur.endsWith('\n') ? '\n' : ''}${entry}\n`);
+  // The entry is a pattern: a folder called "apps/[web]" would match "apps/w" and never itself. A backslash makes
+  // each pattern character (and a space, which git drops at the end of a line) stand for itself. A path with a line
+  // break can't be written into the file at all (git's answer below then says it isn't ignored).
+  const entry = `/${prefix.stdout.trim()}${rel}`.replace(/[\\*?[ ]/g, '\\$&');
+  if (!/[\r\n]/.test(entry)) {
+    const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+    if (!cur.split(/\r?\n/).includes(entry)) {
+      fs.mkdirSync(path.dirname(exclude), { recursive: true });
+      fs.appendFileSync(exclude, `${cur && !cur.endsWith('\n') ? '\n' : ''}${entry}\n`);
+    }
   }
+  // git's own answer, now that the entry is there: a rule in a .gitignore outranks it.
+  if (ignored() !== 1) return; // ignored now (0), or git can't tell (128)
+  const why = run('git', ['-C', dir, 'check-ignore', '-v', '-n', '--', rel], true).stdout.trim().split('\t')[0];
+  const rule = why && !why.startsWith('::') ? ` (${printable(why).slice(0, 200)})` : '';
+  if (token) {
+    throw new Error(`${rel} can't be kept out of git: a rule in the repo's ignore files includes it again${rule}, and that rule outranks join's entry in .git/info/exclude. So the board's address (it holds the agent token) was not written into it: a commit would publish the token. Change that rule and re-run join.`);
+  }
+  console.log(`  • ${rel} isn't ignored by git (a rule in the repo's ignore files includes it again${rule}): don't commit it.`);
 }
 
 // git and the tools' CLIs, without a shell (lib/run.mjs); quiet keeps their output off the screen.
@@ -701,8 +718,8 @@ function readConfig(p, dir) {
   }
   if (!isPlainJson(text.replace(/^﻿/, ''))) {
     const bak = [`${p}.bak-agent-board`, `${p}.bak-agent-board-${Date.now()}`].find((b) => !fs.existsSync(b));
+    if (dir) keepOutOfGit(bak, true, dir, { token: true });
     writeTokenFile(bak, text);
-    if (dir) keepOutOfGit(bak, true, dir);
     console.log(`  • ${p} has comments, which can't be kept when join updates it. The original was saved as ${bak}`);
   }
   return cfg;

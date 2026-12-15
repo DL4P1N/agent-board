@@ -69,6 +69,23 @@ const staged = git('-C', mono, 'diff', '--cached', '--name-only').stdout;
 check('--repo in a subfolder: the token file is kept out of git (exclude entry relative to the repo top, with a leading /)',
   read(path.join(pkg, '.vscode', 'mcp.json'))?.includes(agentToken()) && excludes.includes('/packages/app/.vscode/mcp.json') && !/mcp\.json|board\.prompt/.test(staged), `${JSON.stringify(excludes)} staged: ${staged} ${jm.out.slice(-300)}`);
 
+// ---- a subfolder with pattern characters in its name: the exclude entry still matches only that file ----
+const globRepo = newRepo('mono-glob', { 'README.md': 'x\n' }, ['README.md']);
+const globPkg = path.join(globRepo, 'apps', '[web]'); fs.mkdirSync(globPkg, { recursive: true });
+const jg = join('copilot-vscode', globPkg);
+const globStatus = git('-C', globRepo, 'status', '--porcelain', '-uall').stdout;
+check('--repo in a subfolder called apps/[web]: the token file is kept out of git (pattern characters escaped)',
+  read(path.join(globPkg, '.vscode', 'mcp.json'))?.includes(agentToken()) && !/mcp\.json|board\.prompt/.test(globStatus), `${globStatus} ${jg.out.slice(-300)}`);
+
+// ---- a tracked .gitignore that un-ignores the file outranks info/exclude: join refuses, nothing written ----
+for (const [label, ignore] of [['"!.vscode/mcp.json"', '.vscode/*\n!.vscode/settings.json\n!.vscode/mcp.json\n'], ['"!*.json"', 'node_modules/\n!*.json\n']]) {
+  const neg = newRepo(`negated-${label.length}`, { '.gitignore': ignore, 'README.md': 'x\n' }, ['.gitignore', 'README.md']);
+  const jn = join('copilot-vscode', neg);
+  check(`.gitignore with ${label}: join writes no token file there, says why and fails`,
+    !fs.existsSync(path.join(neg, '.vscode', 'mcp.json')) && /mcp\.json can't be kept out of git: a rule in the repo's ignore files includes it again \(\.gitignore:\d+:!/.test(jn.out) && jn.status === 1
+      && !git('-C', neg, 'status', '--porcelain', '-uall').stdout.includes('mcp.json'), jn.out.slice(-600));
+}
+
 // ---- an existing untracked one with a BOM, comments and a trailing comma: read, kept out of git ----
 const jsonc = '﻿{\n  // my servers\n  "servers": {\n    "mine": { "type": "stdio", "command": "my-server" }, /* keep */\n  },\n}\n';
 const b = newRepo('untracked', { '.vscode/mcp.json': jsonc });
