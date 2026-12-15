@@ -26,12 +26,14 @@ async function startServer() {
     env: { ...process.env, PORT: String(PORT), BOARD_DATA: dataDir, BOARD_TOKEN: 'testtok', BOARD_ADMIN_TOKEN: ADMIN, BOARD_NO_JOIN: '1', BOARD_BACKUP_MINUTES: '0' },
   });
   let errText = ''; child.stderr.on('data', (d) => { errText = (errText + d).slice(-2000); });
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${BASE}/health`)).ok) return; } catch {}
-    if (child.exitCode !== null) break;
+  // The wait is for this server's own /health (its pid) or its exit. On a busy machine a server has taken over 30 s
+  // to get as far as listening (10 s was too short), so the limit is only there to end a server that hangs.
+  const t0 = Date.now();
+  while (Date.now() - t0 < 90e3 && child.exitCode === null) {
+    try { if ((await (await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(5000) })).json()).pid === child.pid) return; } catch {}
     await sleep(100);
   }
-  throw new Error(`the board server didn't start on port ${PORT} within 10 s${child.exitCode !== null ? ` (it exited with code ${child.exitCode})` : ''}. ${errText.trim().split('\n').slice(-3).join(' | ')}`);
+  throw new Error(`the board server didn't start on port ${PORT} within 90 s${child.exitCode !== null ? ` (it exited with code ${child.exitCode})` : ''}. ${errText.trim().split('\n').slice(-3).join(' | ')}`);
 }
 const stopServer = async () => { if (child && child.exitCode === null) { const done = new Promise((r) => child.once('exit', r)); child.kill(); await done; } };
 const board = { stop: stopServer };
