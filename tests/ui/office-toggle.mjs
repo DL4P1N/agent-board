@@ -80,6 +80,9 @@ const foldRun = (page, sel, ids) => page.evaluate(async (sel, ids) => {
   const h0 = hs();
   const el = document.querySelector(sel); if (el.matches('button')) el.focus(); el.click(); // as a real click: a button takes focus
   const gl = document.getAnimations().filter((a) => a.id === 'glide'), anims = gl.length;
+  // The motion runs to its end: every glide started by the click finishes (a cancelled one, the panel snapping to its
+  // new size part-way, rejects its promise).
+  const ran = Promise.all(gl.map((a) => a.finished.then(() => a.playState === 'finished', () => false)));
   // Part-way, whatever the frame rate: each glide set to its middle, the heights read, then put back as it was (a busy
   // machine can draw only a frame or two of the motion, none of them part-way, as in a full local run).
   const was = gl.map((a) => a.currentTime);
@@ -90,7 +93,8 @@ const foldRun = (page, sel, ids) => page.evaluate(async (sel, ids) => {
   const end = hs(); await frame(); await frame();
   const later = hs();
   const between = seen.some((h) => h.some((x, i) => (x - h0[i]) * (x - end[i]) < -4)); // a frame part-way for some panel
-  return { anims, frames: seen.length, ms: Math.round(performance.now() - t0), between, h0, end, later, snap: end.some((x, i) => Math.abs(x - later[i]) > 1) };
+  const finished = anims > 0 && (await Promise.race([ran, new Promise((r) => setTimeout(() => r([false]), 3000))])).every(Boolean);
+  return { anims, finished, frames: seen.length, ms: Math.round(performance.now() - t0), between, h0, end, later, snap: end.some((x, i) => Math.abs(x - later[i]) > 1) };
 }, sel, ids);
 // Ctrl+K, a query, then Enter on the result it selects: true if that result is the command labelled `label`.
 const runCmd = async (page, q, label) => {
@@ -452,12 +456,12 @@ try {
     // Folding: every panel folds to its title bar (the Tasks window too) and moves there, the others in its column
     // taking its room in step; remembered; a click anywhere on a folded title bar opens it again.
     const fl = await foldRun(page, '#o-left [data-o-fold]', ['o-left']);
-    check('Needs attention folds to its title bar: it rolls up (an animation part-way), lands on its title bar, no snap at the end', fl.anims >= 1 && fl.between && !fl.snap && fl.end[0] < 60 && fl.h0[0] > 100, JSON.stringify(fl));
+    check('Needs attention folds to its title bar: it rolls up (an animation part-way), lands on its title bar, no snap at the end', fl.anims >= 1 && fl.finished && fl.between && !fl.snap && fl.end[0] < 60 && fl.h0[0] > 100, JSON.stringify(fl));
     check('folded, its title bar counts what needs you (amber), its button says Open Needs attention, focus stays on it', await page.evaluate(() => $('o-left').classList.contains('folded') && /^\d+$/.test($('o-left-n').textContent) && getComputedStyle($('o-left-n')).color === (() => { const t = document.createElement('i'); t.style.color = 'var(--warn)'; document.body.append(t); const c = getComputedStyle(t).color; t.remove(); return c; })() && document.activeElement === $('o-left').querySelector('[data-o-fold]') && $('o-left').querySelector('[data-o-fold]').getAttribute('aria-label') === 'Open Needs attention' && $('o-left').querySelector('[data-o-fold]').title === 'Open Needs attention'));
     const fr = await foldRun(page, '#o-right [data-o-fold]', ['o-right', 'o-act', 'o-locks']);
-    check('Agents folds the same way while Activity grows into its room in step (the column\'s total height kept every frame), no snap', fr.anims >= 2 && fr.between && !fr.snap && fr.end[0] < 60 && fr.end[1] >= fr.h0[1] + (fr.h0[0] - fr.end[0]) - 2, JSON.stringify(fr));
+    check('Agents folds the same way while Activity grows into its room in step (the column\'s total height kept every frame), no snap', fr.anims >= 2 && fr.finished && fr.between && !fr.snap && fr.end[0] < 60 && fr.end[1] >= fr.h0[1] + (fr.h0[0] - fr.end[0]) - 2, JSON.stringify(fr));
     const ft = await foldRun(page, '#o-tasks-fold', ['o-tasks']);
-    check('the Tasks window folds the same way, to its title bar under the top bar, no snap; the room held still meanwhile, back at its full rate after', ft.anims >= 1 && ft.between && !ft.snap && ft.end[0] < 60 && await until(page, () => office.fps === 30), JSON.stringify(ft));
+    check('the Tasks window folds the same way, to its title bar under the top bar, no snap; the room held still meanwhile, back at its full rate after', ft.anims >= 1 && ft.finished && ft.between && !ft.snap && ft.end[0] < 60 && await until(page, () => office.fps === 30), JSON.stringify(ft));
     check('Agents folded (Activity takes the column); the Tasks window folded, focus stays on its button', await page.evaluate(() => $('o-right').classList.contains('folded') && $('o-right-sub').textContent.length > 0 && $('o-tasks').classList.contains('folded') && document.activeElement === $('o-tasks-fold') && $('o-act').getBoundingClientRect().height > $('office-view').getBoundingClientRect().height * 0.6));
     check('the folded title bars are as tall as the open ones\' title bars (the panel\'s bottom border in place of the rule)', await page.evaluate(() => { const open = $('o-act').querySelector('.o-head').getBoundingClientRect(), p = $('o-act').getBoundingClientRect(); return ['o-left', 'o-right', 'o-tasks'].every((i) => Math.abs($(i).getBoundingClientRect().height - (open.bottom - p.top)) < 1.5); }));
     await page.click('#o-act-fold'); await until(page, () => !document.getAnimations().some((a) => a.id === 'glide'));
@@ -563,12 +567,12 @@ try {
     // too, and stays folded in 3D. The column keeps its width (the title bar across it, not on its side): nothing shifts.
     const w0 = await page.evaluate(() => [$('board').getBoundingClientRect().left, $('board').getBoundingClientRect().width, $('o-left').getBoundingClientRect().width]);
     const bf = await foldRun(page, '#o-left [data-o-fold]', ['o-left']);
-    check('Board view: Needs attention folds the same way (an animation part-way, its title bar at the end, no snap)', bf.anims >= 1 && bf.between && !bf.snap && bf.end[0] < 60, JSON.stringify(bf));
+    check('Board view: Needs attention folds the same way (an animation part-way, its title bar at the end, no snap)', bf.anims >= 1 && bf.finished && bf.between && !bf.snap && bf.end[0] < 60, JSON.stringify(bf));
     check('Board view: Needs attention folds to its title bar across the column (as wide as the panel, not turned), the board stays put, focus on its button', await until(page, ([l, w, pw]) => { const p = $('o-left').getBoundingClientRect(), b = $('board').getBoundingClientRect(); return $('o-left').classList.contains('folded') && Math.abs(p.width - pw) < 3 && p.height < 60 && Math.abs(b.left - l) < 2 && Math.abs(b.width - w) < 2 && document.activeElement === $('o-left').querySelector('[data-o-fold]'); }, w0));
     const br = await foldRun(page, '#o-right [data-o-fold]', ['o-right', 'o-act']);
-    check('Board view: Agents folds while Activity takes its room in step, no snap', br.anims >= 2 && br.between && !br.snap && br.end[0] < 60 && br.end[1] > br.h0[1] + 100, JSON.stringify(br));
+    check('Board view: Agents folds while Activity takes its room in step, no snap', br.anims >= 2 && br.finished && br.between && !br.snap && br.end[0] < 60 && br.end[1] > br.h0[1] + 100, JSON.stringify(br));
     const bo = await foldRun(page, '#o-right .o-head', ['o-right', 'o-act']);
-    check('Board view: a click on the folded title bar opens it again, the same motion back', bo.anims >= 2 && bo.between && !bo.snap && !(await page.evaluate(() => $('o-right').classList.contains('folded'))) && Math.abs(bo.end[0] - br.h0[0]) < 3, JSON.stringify(bo));
+    check('Board view: a click on the folded title bar opens it again, the same motion back', bo.anims >= 2 && bo.finished && bo.between && !bo.snap && !(await page.evaluate(() => $('o-right').classList.contains('folded'))) && Math.abs(bo.end[0] - br.h0[0]) < 3, JSON.stringify(bo));
     // A panel opening rolls down with its content in it (its body at its open height all the way), not an empty box
     // that fills when it lands.
     const actOpen = await page.evaluate(async () => {
