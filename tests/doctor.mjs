@@ -17,13 +17,17 @@ const home = path.join(tmp, 'home'); fs.mkdirSync(home);
 const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: path.join(home, '.config') };
 for (const k of ['GEMINI_CLI_HOME', 'CODEX_HOME', 'COPILOT_HOME', 'CLAUDE_CONFIG_DIR']) delete env[k];
 const cfgPath = path.join(home, '.agent-board.json');
+// join and doctor get minutes, not seconds: on a loaded machine they were stopped part-way (their output cut off at
+// "Checking this laptop's connection…", or empty). A run that is stopped says so in its output, so a check that
+// fails on it shows why.
+const stopped = (r, ms) => (r.error?.code === 'ETIMEDOUT' || r.signal ? `\n[stopped after ${ms / 1000} s: ${r.signal || r.error.code}]` : '');
 const join = (...extra) => {
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'join.mjs'), '--url', board.base, '--token', TOKEN, '--name', 'Vera', '--wait', '0', ...extra], { cwd: ROOT, env, encoding: 'utf8', input: '', timeout: 90e3 });
-  return { ...r, out: `${r.stdout}${r.stderr}` };
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'join.mjs'), '--url', board.base, '--token', TOKEN, '--name', 'Vera', '--wait', '0', ...extra], { cwd: ROOT, env, encoding: 'utf8', input: '', timeout: 180e3 });
+  return { ...r, out: `${r.stdout}${r.stderr}${stopped(r, 180e3)}` };
 };
 const doctor = () => {
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'doctor.mjs')], { cwd: ROOT, env, encoding: 'utf8', timeout: 60e3 });
-  return { ...r, out: `${r.stdout}${r.stderr}` };
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'doctor.mjs')], { cwd: ROOT, env, encoding: 'utf8', timeout: 180e3 });
+  return { ...r, out: `${r.stdout}${r.stderr}${stopped(r, 180e3)}` };
 };
 const onPath = (bin) => spawnSync(process.platform === 'win32' ? 'where' : 'which', [bin], { encoding: 'utf8' }).status === 0;
 
