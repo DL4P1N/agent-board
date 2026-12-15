@@ -263,7 +263,9 @@ check('delete of a board whose folder is already gone: no made-up moved_to', del
 fs.writeFileSync(regFile, '{ "default": "main", "boards": [ oops');
 const corruptCli = cli('list');
 check('cli with a corrupt boards.json: a clear error, the file untouched', corruptCli.status === 1 && /not valid JSON/.test(corruptCli.stderr) && fs.readFileSync(regFile, 'utf8').includes('oops'), corruptCli.stderr);
-const srv = spawnSync(process.execPath, [path.join(ROOT, 'src', 'server.js')], { env: { ...process.env, BOARD_DATA: board.dataDir, PORT: String(board.port), BOARD_TOKEN: TOKEN, BOARD_NO_JOIN: '1' }, encoding: 'utf8', timeout: 15000 });
+// The timeout only stops a server that starts despite the bad file (status null then, so the check fails); a
+// loaded machine took over 15 s just to load the server and exit.
+const srv = spawnSync(process.execPath, [path.join(ROOT, 'src', 'server.js')], { env: { ...process.env, BOARD_DATA: board.dataDir, PORT: String(board.port), BOARD_TOKEN: TOKEN, BOARD_NO_JOIN: '1' }, encoding: 'utf8', timeout: 90e3 });
 check('server with a corrupt boards.json: exits with a clear error, the file untouched', srv.status === 1 && /not valid JSON/.test(srv.stderr) && fs.readFileSync(regFile, 'utf8').includes('oops'), `${srv.status} ${srv.stderr.slice(-200)}`);
 check('a backup of the previous registry exists (boards.json.bak)', fs.existsSync(`${regFile}.bak`) && JSON.parse(fs.readFileSync(`${regFile}.bak`, 'utf8')).boards.length > 0);
 fs.writeFileSync(regFile, goodReg);
