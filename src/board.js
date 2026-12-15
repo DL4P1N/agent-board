@@ -878,6 +878,8 @@ export class Board {
       waitingOn: () => task.depends_on.filter((d) => { const x = this.getTask(d); return x && x.status !== 'done'; }),
       othersOnline: () => this.onlineAgents().some((n) => !sameTeam(n, author)),
       ownerAway: () => this.ownerAway(task),
+      // Blocked in review: the agent that blocked it, or the integrator, may move it back to review.
+      returnsToReview: () => { const b = this.blockedInReview(task); return !!b && (sameTeam(author, b.by) || canMerge); },
     });
     if (refusal) throw new Error(refusal);
     // Taking someone's task over (back to open while its owner is away) only helps if it can be claimed again: after
@@ -944,7 +946,8 @@ export class Board {
       text: `#${id} ${parts.join(' — ') || 'updated'}`,
       // from: the status before, so a move (e.g. a send-back from review) is read from here, never from the text.
       // was: the owner before, when it changed (a takeover is read from here: takenFrom).
-      data: { status: next.status, from: task.status, ...(next.assignee !== task.assignee && task.assignee ? { was: task.assignee } : {}) },
+      // note: why a task was blocked in review (blockedInReview quotes it to its author).
+      data: { status: next.status, from: task.status, ...(next.assignee !== task.assignee && task.assignee ? { was: task.assignee } : {}), ...(task.status === 'review' && next.status === 'blocked' && note ? { note: String(note).slice(0, 400) } : {}) },
     });
     if (next.status === 'done' || next.status === 'open') this.releaseLocksForTask(id);
     return this.getTask(id);
@@ -1556,10 +1559,11 @@ export class Board {
   }
 
   // May another agent take this task over (release it to Open, then claim it)? Its owner went away: silent on it for
-  // 15+ min and offline, or out of usage. Claimed, in-progress and blocked tasks alike.
+  // 15+ min and offline, or out of usage. Claimed, in-progress and blocked tasks alike, except work blocked in review
+  // (blockedInReview): it waits on whoever merges it, not on its owner, and goes back to review, not to Open.
   ownerAway(t) {
     if (!t?.assignee || !['claimed', 'in_progress', 'blocked'].includes(t.status)) return false;
-    return this.isLimited(t.assignee) || (this.ownerSilent(t) && !this.isOnline(t.assignee));
+    return (this.isLimited(t.assignee) || (this.ownerSilent(t) && !this.isOnline(t.assignee))) && !this.blockedInReview(t);
   }
 
   // Started agents that are online and not out of usage.
@@ -1976,6 +1980,10 @@ export class Board {
         else steps.push(`Note: ${line}. Don't build on top of it: pull main once it's green again; if your change broke it, help fix it.`);
       }
 
+      // Work this agent blocked in review (it couldn't merge it yet): it moves it back to review once it can.
+      const iBlocked = tasks.map((t) => [t, this.blockedInReview(t)]).filter(([, b]) => b && b.by === root);
+      if (iBlocked.length) steps.push(`You blocked ${iBlocked.map(([t, b]) => `#${t.id} ${quoted(t.title)} by ${t.assignee}${b.note ? ` (${quoted(b.note, 200)})` : ''}`).join('; ')} in review. Once it can be merged (you can run the tests, or a human sorted it out), move it back to review (update_task status review) and merge it; its author may move it back too.`);
+
       // Merging. A review this agent took comes first, whoever the integrator is.
       if (reviewingNow.length) { steps.push(`You're reviewing ${reviewingNow.map((t) => `#${t.id}`).join(', ')}: finish it (merge, test, update_task done) or send it back with update_task status in_progress and a note saying what to fix.`); act('your review in progress'); }
       // Reviews any agent may take, whoever the integrator is (reviewOpen), that this agent may take now.
@@ -2031,8 +2039,11 @@ export class Board {
       // A blocked task whose question was answered since it last moved: the answer is probably what it waited for.
       const answers = waiting.length ? this.db.prepare('SELECT * FROM questions WHERE answer IS NOT NULL AND task_id IS NOT NULL').all() : [];
       const answeredFor = (t) => answers.filter((q) => q.task_id === t.id && q.answered_at > t.updated_at).sort((a, b) => b.answered_at - a.answered_at)[0];
+      // Blocked in review by whoever merges it: the author hears who and why, and how it gets back to review.
+      const inReview = waiting.map((t) => [t, this.blockedInReview(t)]).filter(([, b]) => b);
+      for (const [t, b] of inReview) steps.push(`${b.by} blocked your #${t.id} ${quoted(t.title)} in review${b.note ? `: ${quoted(b.note, 300)}` : ''}. If nothing is wrong with your work (e.g. they can't run the tests), sort it out with @${b.by} in the chat and move it back to review (update_task status review) once it can be merged; if it needs fixes, fix them on the same branch first.`);
       const unblock = waiting.filter((t) => answeredFor(t));
-      const stillWaiting = waiting.filter((t) => !answeredFor(t));
+      const stillWaiting = waiting.filter((t) => !answeredFor(t) && !inReview.some(([x]) => x === t));
       for (const t of unblock) {
         const q = answeredFor(t);
         steps.push(`Your question on blocked #${t.id} ${quoted(t.title)} was answered by ${q.answered_by}: ${quoted(q.answer, 400)}. If that's what it waited for, unblock it (update_task status in_progress, with a note) and carry on; if not, say what's still missing in a note.`);
@@ -2096,6 +2107,16 @@ export class Board {
     if (!claim || claim.ts < time.freezeAt) return false;
     const set = this.db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'settings' AND EXISTS (SELECT 1 FROM json_each(events.data, '$.keys') WHERE value IN ('deadline', 'freeze_minutes'))").get()?.id || 0;
     return claim.id > set;
+  }
+
+  // A blocked task that whoever merges it (anyone but its owner's team) moved there from review, e.g. it couldn't run the
+  // tests, and that hasn't moved since: {by, note}, else null. That agent (or the integrator) moves it back to review.
+  blockedInReview(t) {
+    if (t?.status !== 'blocked' || !t.assignee) return null;
+    const e = this.db.prepare("SELECT author, data FROM events WHERE task_id = ? AND kind = 'task_updated' AND json_extract(data, '$.from') IS NOT NULL AND json_extract(data, '$.from') != json_extract(data, '$.status') ORDER BY id DESC LIMIT 1").get(t.id);
+    const d = e && eventData(e);
+    if (d?.from !== 'review' || d.status !== 'blocked' || sameTeam(e.author, t.assignee)) return null;
+    return { by: agentRootOf(e.author), note: d.note || '' };
   }
 
   // Did someone move this task from review back to in_progress (and the owner hasn't moved it since)?

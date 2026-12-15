@@ -49,7 +49,7 @@ export function claimRefusal({ id, task, reservedElsewhere, waits, capacity, idl
 //   or the agent that took its review); isPlanner; integrator: settings.integrator; anyone: the integrator
 //   is "whoever is free"; frozen: the feature freeze is on; ownIntegrator: the asker is the integrator and holds the task (it doesn't merge its own). Lookups: capacity() of the asker, waitingOn() its unfinished dependency ids,
 //   othersOnline() another agent is online, ownerAway() its owner crashed (stale and offline) or is out
-//   of usage.
+//   of usage, returnsToReview() it was blocked in review (and hasn't moved since) and the asker blocked it or merges it.
 export function updateRefusal(c) {
   const { id, task, status, human } = c;
   if (status !== undefined && !STATUSES.includes(status)) return `status must be one of ${STATUSES.join(', ')}`;
@@ -81,8 +81,10 @@ function agentChangeRefusal(c, changingStatus) {
   if (c.reserved_for !== undefined && !c.isPlanner) return 'Only the planner and humans can reserve tasks for an agent.';
   if (status === 'proposed') return 'status "proposed" is set by the board when a non-planner creates a task.';
   if (task.status === 'proposed' && changingStatus) return `task #${id} is a proposal: the planner approves or rejects it with decide_proposal.`;
-  // The merger may move a task out of review: done, back to in_progress for fixes, or blocked (can't test it).
-  const merger = task.status === 'review' && ['done', 'in_progress', 'blocked'].includes(status) && canMerge;
+  // The merger may move a task out of review: done, back to in_progress for fixes, or blocked (can't test it). Blocked
+  // that way, the integrator or the agent that blocked it moves it back to review once it can be merged.
+  const merger = (task.status === 'review' && ['done', 'in_progress', 'blocked'].includes(status) && canMerge)
+    || (task.status === 'blocked' && status === 'review' && !!c.returnsToReview?.());
   // Blocked, review and done tasks don't hold a slot, so unblocking, reopening or taking one back from review
   // has to fit within the slots again. (Another agent merging it and sending it back for fixes isn't the owner
   // taking a slot, and isn't the owner, so this doesn't apply to it; an owner who also merges gets no exemption.)

@@ -559,6 +559,43 @@ for (const b of boards) b.close();
   check('U1: a human taking the owner off a blocked task moves it to Open', cleared.status === 'open' && !cleared.assignee, JSON.stringify(cleared));
 }
 
+// ================= Review 3 U2: work blocked in review by whoever merges it =================
+{
+  const b = fresh();
+  join(b, 'ana'); join(b, 'bo'); join(b, 'cy');
+  b.setSettings('dana', { integrator: 'cy' }, { human: true });
+  const t = b.createTask('dana', { title: 'Schema', size: 'S' }, { human: true });
+  b.claimTask('bo', t.id); b.updateTask('bo', t.id, { status: 'review', note: 'ready' });
+  // The playbook: an integrator that can't run the tests sets the task to blocked with the reason.
+  b.updateTask('cy', t.id, { status: 'blocked', note: 'cannot run the tests here: no docker' });
+  const nb = next(b, 'bo');
+  check('U2: the author is told who blocked it in review and why, and to move it back to review if the work is fine', nb.includes(`cy blocked your #${t.id}`) && nb.includes('"cannot run the tests here: no docker"') && /move it back to review/.test(nb) && !/Waiting on something/.test(nb), nb);
+  const nc = next(b, 'cy');
+  check('U2: the agent that blocked it is told to move it back to review once it can merge it', nc.includes(`You blocked #${t.id}`) && /move it back to review/.test(nc), nc);
+  check('U2: another agent can\'t move it back to review', /assigned to bo/.test(refusal(() => b.updateTask('ana', t.id, { status: 'review' }))));
+  // bo goes away: the task waits on cy, not on bo, so it isn't offered for takeover.
+  b.db.prepare("UPDATE presence_v2 SET last_seen = ? WHERE name = 'bo'").run(Date.now() - 20 * 60e3);
+  b.db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(Date.now() - 20 * 60e3, t.id);
+  check('U2: work blocked in review is not offered for takeover when its author is away', !next(b, 'ana').includes('Stuck tasks') && b.stateTasks().find((x) => x.id === t.id).takeover === undefined, next(b, 'ana'));
+  const back = refusal(() => b.updateTask('cy', t.id, { status: 'review', note: 'docker installed' }));
+  check('U2: the agent that blocked it moves it back to review', !back && b.getTask(t.id).status === 'review', back);
+  // A task its owner blocked itself isn't the integrator's to move to review.
+  const own = b.createTask('dana', { title: 'Search', size: 'S' }, { human: true });
+  b.claimTask('ana', own.id); b.updateTask('ana', own.id, { status: 'blocked', note: 'waiting for a key' });
+  check('U2: the integrator can\'t move a task its owner blocked to review', /assigned to ana/.test(refusal(() => b.updateTask('cy', own.id, { status: 'review' }))));
+
+  // "Whoever is free": the agent that took the review and blocked it moves it back (its review claim ended).
+  const w = fresh();
+  join(w, 'ana'); join(w, 'bo');
+  w.setSettings('dana', { integrator: '*' }, { human: true });
+  const x = w.createTask('dana', { title: 'Login', size: 'S' }, { human: true });
+  w.claimTask('ana', x.id); w.updateTask('ana', x.id, { status: 'review' });
+  w.claimReview('bo', x.id);
+  w.updateTask('bo', x.id, { status: 'blocked', note: 'CI runner is down' });
+  const r2 = refusal(() => w.updateTask('bo', x.id, { status: 'review' }));
+  check('U2: with whoever is free, the reviewer that blocked it moves it back to review', !r2 && w.getTask(x.id).status === 'review', r2);
+}
+
 // ================= HTTP: event roles, names across roles, the Stop hook (M2a, M2b) =================
 const board = await startBoard();
 const AGENT_TOKEN = agentTokenFor(board.token);
