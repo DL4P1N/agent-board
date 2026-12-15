@@ -180,6 +180,10 @@ export class Board {
     // e.g. by a restore retrying).
     try {
       this.db.exec('PRAGMA journal_mode = WAL');
+      // With WAL, NORMAL syncs at checkpoints instead of on every commit (FULL took 2-3 ms per write, and every agent
+      // call writes). It can't corrupt the database: a power cut or an OS crash can only lose the last few commits
+      // (a crash of the board's own process loses nothing).
+      this.db.exec('PRAGMA synchronous = NORMAL');
       this.migrate();
     } catch (e) {
       try { this.db.close(); } catch {}
