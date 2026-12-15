@@ -30,6 +30,15 @@ export const START = {
 const LABEL = { claude: 'Claude Code', codex: 'Codex', 'copilot-vscode': 'Copilot in VS Code', 'copilot-cli': 'Copilot CLI', gemini: 'Gemini CLI', cursor: 'Cursor', other: 'Your MCP tool' };
 // Command-line tools: if the command isn't installed yet, the config is ready but the agent can't start.
 const BIN = { codex: ['codex', 'npm i -g @openai/codex'], 'copilot-cli': ['copilot', 'npm i -g @github/copilot'], gemini: ['gemini', 'npm i -g @google/gemini-cli'] };
+// A GET to the board, tried a second time if the connection was reset: doctor runs git synchronously between its
+// checks, and a kept-alive connection the server closed meanwhile (idle) is only seen as dead when it's reused.
+// A board that is really down refuses the new connection instead (ECONNREFUSED), which isn't retried.
+async function getBoard(url, opts) {
+  try { return await fetch(url, opts()); } catch (e) {
+    if (!['ECONNRESET', 'UND_ERR_SOCKET', 'EPIPE'].includes(e.cause?.code)) throw e;
+    return fetch(url, opts());
+  }
+}
 const geminiHome = () => process.env.GEMINI_CLI_HOME || path.join(os.homedir(), '.gemini');
 
 export async function runDoctor({ header = true } = {}) {
@@ -68,7 +77,7 @@ export async function runDoctor({ header = true } = {}) {
     let health;
     try {
       // /health is answered once for the whole server, at its root (not under /b/<board>).
-      const r = await fetch(`${url.replace(/\/b\/[^/]+$/, '')}/health`, { signal: AbortSignal.timeout(4000) });
+      const r = await getBoard(`${url.replace(/\/b\/[^/]+$/, '')}/health`, () => ({ signal: AbortSignal.timeout(4000) }));
       health = await r.json();
       // What the board says is printed without control characters (no terminal escapes from a hostile board).
       if (health && typeof health === 'object' && health.version) health.version = printable(health.version).slice(0, 40);
@@ -83,7 +92,7 @@ export async function runDoctor({ header = true } = {}) {
     } else if (mine && health.version !== 'unknown' && health.version !== mine) {
       console.log(`  • the board runs Agent Board ${health.version}; this folder has ${mine}. If either side is behind, run git pull there (the board reloads by itself).`);
     }
-    const st = await fetch(`${url}/api/state`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) }).catch(() => null);
+    const st = await getBoard(`${url}/api/state`, () => ({ headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) })).catch(() => null);
     if (st?.status === 401) {
       bad(`the board at ${url} rejected the token.`, 'The board\'s token changed (the host rotated it or started a new board). Ask the host for the new join command and run it.');
       return b;
