@@ -411,6 +411,20 @@ await page.screenshot({ path: `${out}/v2-desktop-light.png` });
     await page.evaluate(() => { if ($('o-tasks').classList.contains('folded')) $('o-tasks-fold').click(); });
     await page.waitForSelector(`#o-tasks-b .col[data-status="open"] .card[data-id="${dragT.id}"]`, { timeout: 5000 });
     check('3D: the Tasks window shows the board itself (one board), its cards draggable', await page.$eval(`#o-tasks-b .card[data-id="${dragT.id}"]`, (c) => c.draggable));
+    // The card moves at once; the server's copy follows when the save lands. Wait until both agree (read together, up to
+    // 10 s): a read of either one alone right after the move can come before the save (as on a busy machine).
+    const settled = async (to) => {
+      let s = '', col = '';
+      for (const t0 = Date.now(); Date.now() - t0 < 10e3; await sleep(100)) {
+        s = (await rest('dana', '/state', 'GET')).tasks.find((t) => t.id === dragT.id).status;
+        col = await page.evaluate((id) => document.querySelector(`#o-tasks-b .card[data-id="${id}"]`)?.closest('.col')?.dataset.status || '', dragT.id);
+        if (s === to && col === to) break;
+      }
+      return { s, col };
+    };
+    // Where the card is drawn, every frame from the drag on (to tell a card that went back for a moment from one that never moved).
+    await page.evaluate((id) => { const w = (window.__cols = []); const loop = () => { const c = document.querySelector(`#o-tasks-b .card[data-id="${id}"]`)?.closest('.col')?.dataset.status || '-'; if (w.at(-1) !== c) w.push(c); if (!window.__colsDone) requestAnimationFrame(loop); }; loop(); }, dragT.id);
+    const cols = () => page.evaluate(() => window.__cols.join('>'));
     await page.evaluate((id) => {
       const card = document.querySelector(`#o-tasks-b .card[data-id="${id}"]`); const col = document.querySelector('#o-tasks-b .col[data-status="review"]');
       const dt = new DataTransfer();
@@ -419,16 +433,15 @@ await page.screenshot({ path: `${out}/v2-desktop-light.png` });
       col.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
       card.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
     }, dragT.id);
-    await page.waitForFunction((id) => document.querySelector(`#o-tasks-b .col[data-status="review"] .card[data-id="${id}"]`), { timeout: 5000 }, dragT.id).catch(() => {});
-    // The card moves at once; the server's copy follows when the save lands.
-    let dr; for (let i = 0; i < 50; i++) { dr = (await rest('dana', '/state', 'GET')).tasks.find((t) => t.id === dragT.id); if (dr.status === 'review') break; await sleep(100); }
-    check('3D: dragging a card from Open to Review moves it (the server has it in Review, its card in that column)', dr.status === 'review' && !!(await page.$(`#o-tasks-b .col[data-status="review"] .card[data-id="${dragT.id}"]`)), dr.status + ' ' + await page.evaluate((id) => JSON.stringify({ dlg: document.getElementById('task-dlg').open, col: document.querySelector(`.card[data-id="${id}"]`)?.closest('.col')?.dataset.status, ask: !!document.querySelector(`.card[data-id="${id}"] .mvask`), toasts: [...document.querySelectorAll('.toast')].map((t) => t.innerText).join(' | '), view: document.documentElement.dataset.boardView }), dragT.id));
+    const dr = await settled('review');
+    check('3D: dragging a card from Open to Review moves it (the server has it in Review, its card in that column)', dr.s === 'review' && dr.col === 'review', JSON.stringify(dr) + ' ' + await cols() + ' ' + await page.evaluate((id) => JSON.stringify({ dlg: document.getElementById('task-dlg').open, ask: !!document.querySelector(`.card[data-id="${id}"] .mvask`), toasts: [...document.querySelectorAll('.toast')].map((t) => t.innerText).join(' | '), view: document.documentElement.dataset.boardView }), dragT.id));
     // Move… (the keyboard's way) works in the Tasks window too: back to Open.
+    await page.evaluate(() => { window.__cols = [window.__cols.at(-1)]; });
     await domClick(`#o-tasks-b [data-move="${dragT.id}"]`);
     await domClick(`#o-tasks-b [data-move-to="open"][data-move-id="${dragT.id}"]`);
-    await page.waitForFunction((id) => document.querySelector(`#o-tasks-b .col[data-status="open"] .card[data-id="${id}"]`), { timeout: 5000 }, dragT.id).catch(() => {});
-    const mv = (await rest('dana', '/state', 'GET')).tasks.find((t) => t.id === dragT.id);
-    check('3D: Move… on a card in the Tasks window moves it (Review to Open: the server and its column agree)', mv.status === 'open' && !!(await page.$(`#o-tasks-b .col[data-status="open"] .card[data-id="${dragT.id}"]`)), mv.status);
+    const mv = await settled('open');
+    check('3D: Move… on a card in the Tasks window moves it (Review to Open: the server and its column agree)', mv.s === 'open' && mv.col === 'open', JSON.stringify(mv) + ' ' + await cols());
+    await page.evaluate(() => { window.__colsDone = true; });
     await page.click('#o3d');
     await page.waitForFunction(() => document.documentElement.dataset.boardView === 'board', { timeout: 5000 });
   }
