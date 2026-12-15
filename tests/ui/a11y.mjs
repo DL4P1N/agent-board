@@ -185,6 +185,18 @@ try {
   for (const id of colH) { const n = await page.accessibility.snapshot({ root: await page.$(`#${id} h3`), interestingOnly: false }); colNames.push(n?.name); }
   check('column headings read "Open, 5 tasks" (no space before the comma)', colNames.length >= 4 && colNames.every((n) => /^[A-Z][\w ]*\w, \d+ tasks?$/.test(n || '')), JSON.stringify(colNames));
 
+  // The 3D room's name counts the agents in it and the hands up; it follows the board (a name, not a live region).
+  const room = () => page.evaluate(() => { const on = [...document.querySelectorAll('[data-o-agent]:not(.off)')].map((b) => b.dataset.oAgent); const ask = new Set(state.questions.filter((q) => !q.answer).map((q) => q.asker.split('/')[0].toLowerCase())); return { label: $('office-scene').getAttribute('aria-label'), live: $('office-scene').getAttribute('aria-live'), n: on.length, hands: on.filter((n) => ask.has(n)).length }; });
+  const roomName = (r) => `3D office: ${r.n} agent${r.n === 1 ? '' : 's'} in the room${r.hands ? `, ${r.hands} waiting on a question` : ''}. The Agents panel lists the same agents`;
+  const rm0 = await room();
+  const lq = await longA('ask_human', { question: 'Which font for the leaderboard?' });
+  await until(page, () => state.questions.some((q) => !q.answer && /Which font/.test(q.question)));
+  await until(page, (l) => $('office-scene').getAttribute('aria-label') !== l, rm0.label);
+  const rm1 = await room();
+  check('the 3D room is named with who is in it and how many wait on a question, and follows the board (no live region)', rm0.label === roomName(rm0) && rm1.label === roomName(rm1) && rm1.hands === rm0.hands + 1 && !rm0.live, JSON.stringify([rm0, rm1]));
+  await rest(board, 'dana', `/questions/${lq.id ?? lq.question_id}/answer`, 'POST', { answer: 'The usual one' });
+  await until(page, () => !state.questions.some((q) => !q.answer && /Which font/.test(q.question)));
+
   // ---- Accessibility lows of the 2026-11-24 real-use review ----
   // A long title opens showing its start.
   const longT = await rest(board, 'dana', '/tasks', 'POST', { title: 'A very long task title that keeps going on and on about the voting widget and its leaderboard and the rate limit and the colours, until it ends HERE' });

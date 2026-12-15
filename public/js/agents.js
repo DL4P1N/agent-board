@@ -124,6 +124,11 @@ function renderAgents(si, qOpen) {
   sub.textContent = !all.length ? '' : c.agents.length ? `${nWork} of ${c.agents.length} working` : cnt; sub.classList.toggle('low', low);
   sub.title = all.length ? [capLine, cnt].filter(Boolean).join('.\n') + '.\nOnline = an agent someone started with /board, seen in the last 10 min and not out of usage. Not started = its tool is connected but nobody typed /board yet. Out of usage = hit its plan\'s limit. Offline = not seen for 10 min.' : '';
   if (ui.picked && !all.some((a) => a.name === ui.picked)) ui.picked = null;
+  // The 3D room's name counts who is in it (one character per online agent) and who has a hand up. Only its name: it
+  // is not a live region, so the count changing says nothing until someone reads the room.
+  const inRoom = all.filter((a) => a.online), hands = inRoom.filter((a) => qOpen.some((x) => agentRoot(x.asker) === a.name)).length;
+  const room = `3D office: ${plural(inRoom.length, 'agent')} in the room${hands ? `, ${hands} waiting on a question` : ''}. The Agents panel lists the same agents`;
+  if ($('office-scene').getAttribute('aria-label') !== room) $('office-scene').setAttribute('aria-label', room);
   // The planner, on its agent's row (the setting names an agent; an older one, a person: then that person's first agent).
   const S = state.settings;
   const roleOf = (key) => { const v = String(S[key] || '').toLowerCase(); if (!v || v === ANYONE) return null; return all.find((a) => a.name === v) || all.find((a) => root(a.name) === root(v)) || null; };
