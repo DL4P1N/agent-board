@@ -1138,8 +1138,15 @@ export class Board {
   }
 
   // ---------- locks ----------
+  // Expired locks go. An agent refused one of them (lock_waits) was promised an @mention when it frees, so an expiry
+  // that frees an agent's paths says so in one unlock event (expiries nobody waited for stay quiet, as before).
   purgeLocks() {
-    this.db.prepare('DELETE FROM locks WHERE expires_at < ?').run(Date.now());
+    const now = Date.now();
+    const gone = this.db.prepare('SELECT path FROM locks WHERE expires_at < ?').all(now).map((l) => l.path);
+    if (!gone.length) return;
+    this.db.prepare('DELETE FROM locks WHERE expires_at < ?').run(now);
+    const free = this.freeFor(gone);
+    if (free) this.emit({ author: 'board', kind: 'unlock', channel: 'locks', text: `lock expired: ${pathsText(gone)}${free}` });
   }
 
   listLocks() {

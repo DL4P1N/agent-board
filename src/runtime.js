@@ -65,6 +65,8 @@ export function createBoardRuntime(slug, dir, { registry, envTokenSlug }) {
   const github = startGithubPolling({ board, announced, rawSetting, putSetting, isClosed, presence, every, later });
   // Proposals waiting on a planner who went offline become open tasks.
   every(() => { try { board.sweepProposals(); } catch {} }, 30e3);
+  // Expired locks go even when nobody reads the board: an agent waiting on one is @mentioned (purgeLocks).
+  every(() => { try { board.purgeLocks(); } catch {} }, 30e3);
 
   // Live updates for the web UI.
   streams.mount(api);

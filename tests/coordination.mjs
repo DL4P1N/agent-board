@@ -634,6 +634,27 @@ const next = (b, who) => b.nextAction(who).next_action;
   check('U3: an unlock mentions the waiting agent whose paths are now all free, not one still waiting on another lock', un.length === 1 && /free now for @dee$/.test(un[0]), JSON.stringify(un));
 }
 
+// ================= Final review: a lock that expires wakes the agent waiting on it =================
+{
+  const b = fresh();
+  join(b, 'ana'); join(b, 'bo');
+  b.lockFiles('ana', { paths: ['src/x.js'], ttl_s: 30 });
+  b.lockFiles('ana', { paths: ['src/quiet.js'], ttl_s: 30 });
+  b.lockFiles('bo', { paths: ['src/x.js'] });
+  const since = b.latestEventId();
+  // The TTL ran out; the next read of the locks (/api/state, lock_files, the board's sweep) drops them.
+  b.db.prepare('UPDATE locks SET expires_at = ?').run(Date.now() - 1000);
+  b.listLocks();
+  b.listLocks();
+  const ev = b.events({ since }).filter((e) => e.kind === 'unlock');
+  check('Expiry: a lock that expires @mentions the agent refused it, in one event', ev.length === 1 && /expired/.test(ev[0].text) && (ev[0].data?.mentions || []).includes('bo'), JSON.stringify(ev));
+  b.lockFiles('ana', { paths: ['src/other.js'], ttl_s: 30 });
+  const s2 = b.latestEventId();
+  b.db.prepare('UPDATE locks SET expires_at = ?').run(Date.now() - 1000);
+  b.listLocks();
+  check('Expiry: a lock nobody waited for expires quietly', !b.events({ since: s2 }).some((e) => e.kind === 'unlock'), JSON.stringify(b.events({ since: s2 })));
+}
+
 // ================= Review 3 U4: after a restore, agents pick their work up again =================
 {
   const b = fresh();
