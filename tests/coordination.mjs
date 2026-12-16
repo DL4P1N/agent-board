@@ -693,6 +693,22 @@ const next = (b, who) => b.nextAction(who).next_action;
   check('Expiry: a lock nobody waited for expires quietly', !b.events({ since: s2 }).some((e) => e.kind === 'unlock'), JSON.stringify(b.events({ since: s2 })));
 }
 
+// ================= Final review: an agent on the board's own machine stays one laptop across the update =================
+{
+  const b = fresh();
+  join(b, 'ana'); join(b, 'bo');
+  // Stored before the update as its IPv6 or IPv4 address; the update calls the same machine "ip:loopback".
+  b.db.prepare("UPDATE presence_v2 SET laptops = ? WHERE name = 'ana'").run(JSON.stringify({ 'ip:::1': Date.now() - 60e3 }));
+  b.db.prepare("UPDATE presence_v2 SET laptops = ? WHERE name = 'bo'").run(JSON.stringify({ 'ip:127.0.0.1': Date.now() - 60e3 }));
+  const since = b.latestEventId();
+  b.noteLaptop('ana', 'ip:loopback'); b.noteLaptop('bo', 'ip:loopback');
+  const posts = b.events({ since }).filter((e) => /laptops at once/.test(e.text));
+  const conflicts = b.db.prepare("SELECT name, conflict_at FROM presence_v2 WHERE name IN ('ana', 'bo') AND conflict_at IS NOT NULL").all();
+  check('Loopback: an agent stored as ip:::1 or ip:127.0.0.1 is the same laptop as ip:loopback (no "2 laptops" post)', !posts.length && !conflicts.length, JSON.stringify({ posts, conflicts }));
+  b.noteLaptop('ana', 'laptop-b');
+  check('Loopback: …while another laptop under the same name still counts', b.events({ since }).some((e) => /The name ana is being used from 2 laptops/.test(e.text)));
+}
+
 // ================= Review 3 U4: after a restore, agents pick their work up again =================
 {
   const b = fresh();

@@ -1520,13 +1520,17 @@ export class Board {
 
   // The laptop (join's id, else the network address) an agent name is used from. Two at once within
   // 10 minutes usually means two people picked the same name: warn once.
+  // The board's own machine is one laptop, "ip:loopback" (routes-mcp): ids stored before that as "ip:::1" or
+  // "ip:127.0.0.1" are the same one, so the first call after an update doesn't read as the name on 2 laptops.
   noteLaptop(name, laptop) {
     const root = agentRootOf(normName(name));
     const row = this.agentRow(root);
     if (!row || !laptop) return false;
     const now = Date.now();
+    const id = (k) => (/^ip:(::1|127\.[\d.]+)$/.test(k) ? 'ip:loopback' : k);
+    laptop = id(laptop);
     let seen = {};
-    try { seen = JSON.parse(row.laptops || '{}') || {}; } catch {}
+    try { for (const [k, t] of Object.entries(JSON.parse(row.laptops || '{}') || {})) seen[id(k)] = Math.max(seen[id(k)] || 0, Number(t) || 0); } catch {}
     const known = !!seen[laptop];
     const fresh = known && now - seen[laptop] >= 0 && now - seen[laptop] < SEEN_EVERY_MS;
     seen[laptop] = now;
