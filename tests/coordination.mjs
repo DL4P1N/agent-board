@@ -537,6 +537,10 @@ const next = (b, who) => b.nextAction(who).next_action;
   // bo leaves: offline, and no update on the task for 15+ min (the stale takeover's thresholds).
   b.db.prepare("UPDATE presence_v2 SET last_seen = ? WHERE name = 'bo'").run(Date.now() - 20 * 60e3);
   b.db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(Date.now() - 20 * 60e3, t.id);
+  // Its question to the humans is still open: the answer would go to bo, so the task isn't anyone else's yet.
+  check('U1: a blocked task whose owner\'s question to the humans is unanswered is not offered for takeover', !next(b, 'cy').includes('Stuck tasks') && b.stateTasks().find((x) => x.id === t.id).takeover === undefined, next(b, 'cy'));
+  check('U1: …and its release by another agent is refused', /assigned to bo/.test(refusal(() => b.releaseTask('cy', t.id, 'owner offline'))));
+  b.answer('dana', b.listQuestions({ open_only: true }).find((q) => q.task_id === t.id).id, 'Postgres.');
   const n = next(b, 'cy');
   check('U1: once its owner is offline 15+ min, next_action offers the blocked task, saying to read why first', /Stuck tasks whose owner went offline/.test(n) && n.includes(`#${t.id}`) && /blocked: read why/.test(n), n);
   check('U1: /api/state marks it as takeable (takeover: true)', b.stateTasks().find((x) => x.id === t.id).takeover === true, JSON.stringify(b.stateTasks().find((x) => x.id === t.id)));

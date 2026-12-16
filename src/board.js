@@ -1744,10 +1744,18 @@ export class Board {
 
   // May another agent take this task over (release it to Open, then claim it)? Its owner went away: silent on it for
   // 15+ min and offline, or out of usage. Claimed, in-progress and blocked tasks alike, except work blocked in review
-  // (blockedInReview): it waits on whoever merges it, not on its owner, and goes back to review, not to Open.
+  // (blockedInReview): it waits on whoever merges it, not on its owner, and goes back to review, not to Open. Nor a
+  // blocked task whose owner asked the humans about it and has no answer yet: the answer goes to the asker (it's
+  // @mentioned), so another agent taking it over would wait on an answer it never hears.
   ownerAway(t) {
     if (!t?.assignee || !['claimed', 'in_progress', 'blocked'].includes(t.status)) return false;
-    return (this.isLimited(t.assignee) || (this.ownerSilent(t) && !this.isOnline(t.assignee))) && !this.blockedInReview(t);
+    if (!(this.isLimited(t.assignee) || (this.ownerSilent(t) && !this.isOnline(t.assignee)))) return false;
+    return !this.blockedInReview(t) && !(t.status === 'blocked' && this.openQuestionBy(t.assignee, t.id));
+  }
+
+  // Has this agent (or its team) an unanswered question to the humans on this task?
+  openQuestionBy(agent, task_id) {
+    return this.db.prepare('SELECT asker FROM questions WHERE task_id = ? AND answer IS NULL').all(task_id).some((q) => sameTeam(q.asker, agent));
   }
 
   // Started agents that are online and not out of usage.
