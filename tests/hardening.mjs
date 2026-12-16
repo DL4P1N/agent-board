@@ -225,8 +225,15 @@ try {
     const t0 = Date.now();
     const stuck = await runIdle(process.execPath, ['-e', script], { idleMs: 800 });
     const took = Date.now() - t0;
+    // Waited for (up to 5 s), not read once: on Linux a killed process stays a zombie until it is reaped, and a signal
+    // 0 to a zombie still succeeds (CI read the helper right after the kill: "helper gone: false").
     let helperGone = false;
-    try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0); } catch (e) { helperGone = e.code === 'ESRCH'; }
+    const helperPid = Number(fs.readFileSync(pidFile, 'utf8'));
+    for (const t1 = Date.now(); !helperGone && Date.now() - t1 < 5e3; await new Promise((r) => setTimeout(r, 100))) {
+      try { process.kill(helperPid, 0); } catch (e) { helperGone = e.code === 'ESRCH'; }
+      // A zombie has ended (only its exit status is left for its parent to collect): it counts as gone.
+      if (!helperGone) { try { helperGone = /^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${helperPid}/stat`, 'utf8')); } catch {} }
+    }
     check('clone limit: a silent program is ended after the limit, with the helper it started', stuck.idle && stuck.status !== 0 && took < 15e3 && helperGone, `${JSON.stringify(stuck)} took ${took} ms, helper gone: ${helperGone}`);
 
     // On POSIX the clone shares join's process group (so ssh can prompt in the terminal): its helpers are found from ps.
