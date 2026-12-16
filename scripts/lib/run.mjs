@@ -58,16 +58,18 @@ export function runSync(bin, argv, opts = {}) {
 export function runIdle(bin, argv, { idleMs = 5 * 60e3, ...opts } = {}) {
   return new Promise((resolve) => {
     const [file, args, extra] = command(bin, argv) || [bin, argv, {}];
-    // On POSIX in its own process group, so that ending it also ends the helpers it started (git's remote-https and
-    // index-pack); on Windows taskkill /T finds them.
-    const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts, ...extra, detached: process.platform !== 'win32' });
+    // Not detached, on POSIX too: in a process group of its own it would have no controlling terminal, so ssh couldn't
+    // ask about a new host key or a key's passphrase (it fails with "Host key verification failed"), and Ctrl+C in the
+    // terminal wouldn't reach it. endTree finds the helpers it started (git's remote-https and index-pack) instead.
+    const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts, ...extra, detached: false });
     const out = { stdout: '', stderr: '' };
     let idle = false;
     let timer = null;
-    const quiet = () => { clearTimeout(timer); timer = setTimeout(() => { idle = true; killTree(child, { group: true }); }, idleMs); };
+    const quiet = () => { clearTimeout(timer); timer = setTimeout(() => { idle = true; endTree(child); }, idleMs); };
     for (const k of ['stdout', 'stderr']) child[k].on('data', (d) => { out[k] = (out[k] + d).slice(-64e3); quiet(); });
-    // Ctrl+C ends this process; what it started must not go on without it (in its own group, it isn't sent the signal).
-    const stop = () => { killTree(child, { group: true }); process.exit(130); };
+    // Ctrl+C ends this process; what it started must not go on without it. (In the terminal's process group the
+    // clone is sent the same SIGINT; this is for a signal sent to this process alone.)
+    const stop = () => { endTree(child); process.exit(130); };
     process.once('SIGINT', stop);
     const done = (status, signal, error = null) => {
       clearTimeout(timer);
@@ -79,4 +81,47 @@ export function runIdle(bin, argv, { idleMs = 5 * 60e3, ...opts } = {}) {
     child.on('close', (status, signal) => done(status, signal));
     quiet();
   });
+}
+
+// Ends a child and everything it started. Windows: taskkill /T. POSIX, where the child shares this process's group:
+// its descendants are read from ps before it goes (once it has, they belong to init and can't be found), then all are
+// sent SIGTERM (git removes a half-made clone on it), and SIGKILL 2 s later if the child hasn't exited by then.
+function endTree(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32') return killTree(child);
+  const pids = [child.pid, ...descendantsOf(child.pid)];
+  const send = (sig) => { for (const pid of pids) { try { process.kill(pid, sig); } catch {} } };
+  send('SIGTERM');
+  setTimeout(() => { if (child.exitCode === null && child.signalCode === null) send('SIGKILL'); }, 2000).unref();
+}
+
+// The process ids under pid (children, theirs, …) from `ps -A -o pid=,ppid=` (Linux and macOS); [] when ps fails.
+function descendantsOf(pid) {
+  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 5000 });
+  return r.status === 0 ? treeOf(String(r.stdout || ''), pid) : [];
+}
+
+// From ps's "pid ppid" lines: the process ids under pid, at any depth.
+export function treeOf(psText, pid) {
+  const kids = new Map();
+  for (const line of psText.split('\n')) {
+    const [p, pp] = line.trim().split(/\s+/).map(Number);
+    if (p > 0 && Number.isInteger(pp)) kids.set(pp, [...(kids.get(pp) || []), p]);
+  }
+  const found = [];
+  for (let todo = [pid]; todo.length;) for (const k of kids.get(todo.pop()) || []) if (k !== pid && !found.includes(k)) { found.push(k); todo.push(k); }
+  return found;
+}
+
+// Why git failed, from what it printed: its "fatal:" and "error:" lines, with the line just before the first of them
+// when that isn't git's own progress (ssh's "Host key verification failed.", "Permission denied (publickey)."); without
+// one, its last line. Not just the last line: after "fatal: Could not read from remote repository." git adds
+// "Please make sure you have the correct access rights / and the repository exists.", which says nothing of the cause.
+export function gitFailure(stderr) {
+  const lines = String(stderr || '').split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+  const isErr = (l) => /^(fatal|error):/i.test(l);
+  const first = lines.findIndex(isErr);
+  if (first < 0) return lines.at(-1) || '';
+  const before = first > 0 && !/^(Cloning into|remote:|Receiving objects|Resolving deltas|Updating files|warning:)/i.test(lines[first - 1]) ? [lines[first - 1]] : [];
+  return [...before, ...lines.filter(isErr)].join(' ');
 }

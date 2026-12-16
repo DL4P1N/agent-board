@@ -228,6 +228,17 @@ try {
     let helperGone = false;
     try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0); } catch (e) { helperGone = e.code === 'ESRCH'; }
     check('clone limit: a silent program is ended after the limit, with the helper it started', stuck.idle && stuck.status !== 0 && took < 15e3 && helperGone, `${JSON.stringify(stuck)} took ${took} ms, helper gone: ${helperGone}`);
+
+    // On POSIX the clone shares join's process group (so ssh can prompt in the terminal): its helpers are found from ps.
+    const { treeOf, gitFailure } = await import('../scripts/lib/run.mjs');
+    const ps = '    1     0\n  500     1\n  501   500\n  502   501\n  503   500\n  600     1\n  601   600\n';
+    check('clone: the processes under the clone are found at any depth, and nothing else', treeOf(ps, 500).sort().join() === '501,502,503' && !treeOf(ps, 999).length, treeOf(ps, 500).join());
+    // A failed clone says why: git's fatal: line and ssh's reason before it, not git's closing advice.
+    const sshFail = "Cloning into 'app'...\nHost key verification failed.\r\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n";
+    check('clone: a failed clone shows ssh\'s reason and git\'s fatal: line', gitFailure(sshFail) === 'Host key verification failed. fatal: Could not read from remote repository.', gitFailure(sshFail));
+    const notFound = "Cloning into 'app'...\nremote: Repository not found.\nfatal: repository 'https://github.com/o/app/' not found\n";
+    check('clone: …git\'s progress and remote: lines aren\'t taken for the reason', gitFailure(notFound) === "fatal: repository 'https://github.com/o/app/' not found", gitFailure(notFound));
+    check('clone: …and without a fatal: line, the last line', gitFailure('Receiving objects: 10%\rsomething odd\n') === 'something odd');
   }
 
   // ---- N10: look-alikes of "board" and "anonymous" are reserved too, for agents and people ----

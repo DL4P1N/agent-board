@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs as parseArgsUtil } from 'node:util';
 import readline from 'node:readline/promises';
 import { runDoctor, CONFIG_PATH } from './doctor.mjs';
-import { onPath, runIdle, runSync } from './lib/run.mjs';
+import { gitFailure, onPath, runIdle, runSync } from './lib/run.mjs';
 import { parseJsonc, isPlainJson } from './lib/jsonc.mjs';
 import { agentTokenFor, writeTokenFile } from '../src/tokens.js';
 import { isRepoUrl, printable } from '../src/repo-url.js';
@@ -315,6 +315,9 @@ if (!args.repo) {
   for (let i = 0; i < 3 && !r && rl && /^required/.test(why) && !(sibling && !fs.existsSync(sibling)); i++) r = await ask(`A repo path is ${why}. Path to your copy of the project repo`, def);
   if (r) args.repo = r.replace(/^["']|["']$/g, '');
   else if (sibling && rl && !fs.existsSync(sibling)) {
+    // The questions are over: readline lets go of the terminal, which it keeps in raw mode while open. Then ssh can
+    // ask in it (a new host's key, a key's passphrase) without readline taking the answer, and Ctrl+C stops the clone.
+    rl.close();
     console.log(`  • cloning ${projectUrl} into ${sibling} …`);
     // A clone stopped half way (no progress for CLONE_IDLE_MS, or Ctrl+C) leaves a folder that would be offered as the
     // repo next time: it goes (it didn't exist before).
@@ -324,8 +327,8 @@ if (!args.repo) {
     // from a stuck one.
     const c = await runIdle('git', ['clone', '--progress', '--', projectUrl, sibling], { idleMs: CLONE_IDLE_MS });
     process.off('exit', drop);
-    // What git printed last (its progress lines end in a carriage return), without the server's control characters.
-    const last = printable((c.stderr || '').split(/[\r\n]+/).filter((l) => l.trim()).pop() || c.error?.message || '').slice(0, 200);
+    // Why git failed (its fatal: lines, and ssh's reason before them), without the server's control characters.
+    const last = printable(gitFailure(c.stderr) || c.error?.message || '').slice(0, 400);
     if (c.status === 0) { ok(`cloned ${projectUrl} → ${sibling}`); args.repo = sibling; }
     else if (c.idle) {
       drop();
