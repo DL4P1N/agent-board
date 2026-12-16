@@ -193,11 +193,12 @@ await sleep(150);
 check('Escape closes dialog', await page.evaluate(() => !document.getElementById('task-dlg').open));
 
 // drag & drop (synthetic HTML5 DnD). Done starts collapsed below 1600px wide (3D on or off): open it to see the card.
-// Opening it snaps, like switching Columns / Table: no card moves.
+// Opening it snaps, like switching Columns / Table: no card moves. (Cards that didn't change stay as they are: a CSS
+// transition of their own, such as the Move… button fading as focus leaves the card, isn't a move.)
 const dSnap = await page.evaluate(() => {
   const b = document.querySelector('[data-fk="done-tog"]'); if (!b) return { folded: false };
   b.click();
-  return { folded: true, open: !!document.querySelector('[data-fk="done-close"]'), moving: document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.target?.closest?.('.card')).length };
+  return { folded: true, open: !!document.querySelector('[data-fk="done-close"]'), moving: document.getAnimations().filter((a) => a.playState === 'running' && !(a instanceof CSSTransition) && a.effect?.target?.closest?.('.card')).length };
 });
 check('Done starts folded at 1440px; opening it snaps (no card animations)', dSnap.folded && dSnap.open && dSnap.moving === 0, JSON.stringify(dSnap));
 await page.evaluate((id) => {
