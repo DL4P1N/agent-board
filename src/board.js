@@ -36,6 +36,9 @@ const REVIEW_STALL_MIN = 10;
 const RESTORED_MS = 30 * 60e3;
 // A refused lock is remembered this long (locks last an hour at most): the agent hears when the paths free.
 const LOCK_WAIT_MS = 2 * 3600e3;
+// Once an unlock has said a waited-for path is free (@mentioned the agent), next_action says so until the agent next
+// acts on the board, and for this long at most: the news is told once, not for the rest of LOCK_WAIT_MS.
+const LOCK_FREED_MS = 15 * 60e3;
 // no_deadline: the humans chose "No demo time" (the web board stops suggesting one, for everyone).
 const HUMAN_ONLY = ['deadline', 'freeze_minutes', 'require_approval', 'plan_approved', 'planner_extra', 'no_deadline'];
 const SETTING_KEYS = ['goal', 'repo', 'integrator', 'planner', 'deadline', 'freeze_minutes', 'require_approval', 'plan_approved', 'planner_extra', 'no_deadline'];
@@ -165,6 +168,8 @@ const MIGRATIONS = [
     CREATE INDEX IF NOT EXISTS events_kind_task ON events(kind, task_id);
     CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
   `),
+  // Version 10: when an unlock told a waiting agent its path is free (lock_waits.freed_at), so it's told once.
+  (b) => { if (!b.db.prepare('PRAGMA table_info(lock_waits)').all().some((c) => c.name === 'freed_at')) b.db.exec('ALTER TABLE lock_waits ADD COLUMN freed_at INTEGER'); },
 ];
 
 export class Board {
@@ -1048,6 +1053,8 @@ export class Board {
       data: { status: next.status, from: task.status, ...(next.assignee !== task.assignee && task.assignee ? { was: task.assignee } : {}), ...(task.status === 'review' && next.status === 'blocked' && note ? { note: String(note).slice(0, 400) } : {}) },
     });
     if (next.status === 'done' || next.status === 'open') this.releaseLocksForTask(id);
+    const active = (t) => ['claimed', 'in_progress', 'blocked'].includes(t.status);
+    if (task.assignee && active(task) && (!active(next) || !sameTeam(next.assignee, task.assignee))) this.dropLockWaits(task.assignee, id);
     return this.getTask(id);
   }
 
@@ -1168,10 +1175,11 @@ export class Board {
     if (conflicts.length) {
       // Remembered, so the agent hears when they free: the unlock @mentions it (that wakes wait_for_events, relevant_only
       // too) and next_action says so.
-      const put = this.db.prepare('INSERT INTO lock_waits (agent, path, task_id, since) VALUES (?,?,?,?) ON CONFLICT(agent, path) DO UPDATE SET task_id = excluded.task_id, since = excluded.since');
+      // Only the paths someone else holds: the others were free, so no unlock would ever announce them.
+      const put = this.db.prepare('INSERT INTO lock_waits (agent, path, task_id, since) VALUES (?,?,?,?) ON CONFLICT(agent, path) DO UPDATE SET task_id = excluded.task_id, since = excluded.since, freed_at = NULL');
       this.tx(() => {
         this.db.prepare('DELETE FROM lock_waits WHERE since < ?').run(Date.now() - LOCK_WAIT_MS);
-        for (const p of norm) put.run(me, p, task_id, Date.now());
+        for (const p of norm) if (conflicts.some((c) => pathsOverlap(p, c.path))) put.run(me, p, task_id, Date.now());
       });
       return { ok: false, conflicts: conflicts.map((c) => ({ path: c.path, owner: c.owner, task_id: c.task_id, reason: c.reason, expires_in_s: Math.round((c.expires_at - Date.now()) / 1000) })),
         note: "Do other work meanwhile (post in help if you need it sooner). You're @mentioned when these paths free up, and next_action says so." };
@@ -1220,22 +1228,34 @@ export class Board {
     if (r.changes) this.emit({ author: 'board', kind: 'unlock', channel: 'locks', task_id, text: `released ${r.changes} lock(s) held for #${task_id}${this.freeFor(paths)}` });
   }
 
-  // Agents that were refused a lock (lock_waits) on one of `paths`, whose wanted paths are now all free: " — free now
-  // for @bo" for the unlock event, '' for none. The @mention is what wakes their wait_for_events (relevant_only too).
+  // Agents that were refused a lock (lock_waits) on one of `paths` that is free now: " — free now for @bo" for the
+  // unlock event, '' for none. The @mention is what wakes their wait_for_events (relevant_only too). Each waited-for
+  // path counts on its own: an agent still waiting on another lock hears that this one freed. A path is announced
+  // once (freed_at), and the agent's next action on the board clears it (noteToolCall).
   freeFor(paths, except = '') {
     const now = Date.now();
     const locks = this.db.prepare('SELECT path, owner FROM locks WHERE expires_at >= ?').all(now);
-    const by = new Map();
-    for (const w of this.db.prepare('SELECT agent, path FROM lock_waits WHERE since > ?').all(now - LOCK_WAIT_MS)) by.set(w.agent, [...(by.get(w.agent) || []), w.path]);
-    const names = [...by].filter(([agent, list]) => !sameTeam(agent, except) && list.some((w) => paths.some((p) => pathsOverlap(p, w)))
-      && list.every((w) => !locks.some((l) => !sameTeam(agent, l.owner) && pathsOverlap(l.path, w)))).map(([agent]) => agent);
+    const freed = this.db.prepare('SELECT agent, path FROM lock_waits WHERE since > ? AND freed_at IS NULL').all(now - LOCK_WAIT_MS)
+      .filter((w) => !sameTeam(w.agent, except) && paths.some((p) => pathsOverlap(p, w.path)) && !locks.some((l) => !sameTeam(w.agent, l.owner) && pathsOverlap(l.path, w.path)));
+    const mark = this.db.prepare('UPDATE lock_waits SET freed_at = ? WHERE agent = ? AND path = ?');
+    for (const w of freed) mark.run(now, w.agent, w.path);
+    const names = [...new Set(freed.map((w) => w.agent))];
     return names.length ? ` — free now for ${names.map((n) => '@' + n).join(', ')}` : '';
+  }
+
+  // The owner's lock waits for a task it no longer works on (in review, done, open, or someone else's now): it doesn't
+  // need those files any more. Waits it gave no task for go too once it holds no other active task.
+  dropLockWaits(owner, id) {
+    const me = agentRootOf(normName(owner));
+    this.db.prepare('DELETE FROM lock_waits WHERE agent = ? AND task_id = ?').run(me, id);
+    const other = this.db.prepare("SELECT 1 FROM tasks WHERE status IN ('claimed', 'in_progress', 'blocked') AND id != ? AND (assignee = ? OR assignee LIKE ?) LIMIT 1").get(id, me, `${me}/%`);
+    if (!other) this.db.prepare('DELETE FROM lock_waits WHERE agent = ? AND task_id IS NULL').run(me);
   }
 
   // The paths this agent was refused a lock on lately (lock_waits), each with the lock that holds it now (null: free).
   lockWaits(agent) {
     const me = agentRootOf(normName(agent));
-    const waits = this.db.prepare('SELECT * FROM lock_waits WHERE agent = ? AND since > ? ORDER BY path').all(me, Date.now() - LOCK_WAIT_MS);
+    const waits = this.db.prepare('SELECT * FROM lock_waits WHERE agent = ? AND since > ? AND (freed_at IS NULL OR freed_at > ?) ORDER BY path').all(me, Date.now() - LOCK_WAIT_MS, Date.now() - LOCK_FREED_MS);
     if (!waits.length) return [];
     const locks = this.db.prepare('SELECT * FROM locks WHERE expires_at >= ?').all(Date.now());
     return waits.map((w) => ({ ...w, held: locks.find((l) => !sameTeam(me, l.owner) && pathsOverlap(l.path, w.path)) || null }));
@@ -1419,6 +1439,8 @@ export class Board {
     }
     if (!PASSIVE_TOOLS.has(tool)) {
       this.db.prepare("UPDATE presence_v2 SET last_active = ?, last_tool = ? WHERE name = ? AND kind = 'agent'").run(Date.now(), tool, root);
+      // A lock it waited for was announced free: it has heard (and acts now), so next_action stops saying so.
+      this.db.prepare('DELETE FROM lock_waits WHERE agent = ? AND freed_at IS NOT NULL').run(root);
     }
     return changed;
   }
@@ -2232,13 +2254,16 @@ export class Board {
       if (unblock.length) act('a question on your blocked task was answered');
       // Paths it was refused a lock on: free now (lock them), or who holds them. A task's locks stay until it is merged
       // (done): in review its changes aren't on main yet, and it may come back for fixes.
+      // Each path on its own: some may be free while others are still held.
       const lockWaits = this.lockWaits(root);
       const lockHeld = lockWaits.filter((w) => w.held);
+      const lockFree = lockWaits.filter((w) => !w.held);
       const forTasks = (list) => { const ids = [...new Set(list.map((w) => w.task_id).filter(Boolean))]; return ids.length ? ` (for ${ids.map((i) => '#' + i).join(', ')})` : ''; };
-      if (lockWaits.length && !lockHeld.length) {
-        steps.push(`The files you couldn't lock are free now: ${pathsText(lockWaits.map((w) => w.path))}${forTasks(lockWaits)}. lock_files them and carry on; if your task was blocked on them, unblock it (update_task status in_progress).`);
+      if (lockFree.length) {
+        steps.push(`The files you couldn't lock are free now: ${pathsText(lockFree.map((w) => w.path))}${forTasks(lockFree)}. lock_files them and carry on; if your task was blocked on them, unblock it (update_task status in_progress).`);
         act('a lock you wanted is free');
-      } else if (lockHeld.length) {
+      }
+      if (lockHeld.length) {
         const holder = (l) => { const t = l.task_id ? tasks.find((x) => x.id === l.task_id) : null; return `${l.owner}${t ? ` for #${t.id}${t.status === 'review' ? ', in review: freed once it is merged' : ''}` : ''}`; };
         steps.push(`Waiting for a file lock${forTasks(lockHeld)}: ${lockHeld.slice(0, 5).map((w) => `${w.path} (held by ${holder(w.held)})`).join('; ')}. Do other work meanwhile: you're @mentioned when it frees.`);
       }

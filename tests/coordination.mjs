@@ -622,7 +622,7 @@ const next = (b, who) => b.nextAction(who).next_action;
   check('U3: next_action says the files are free now, to lock them and unblock the task', /couldn't lock are free now: src\/db\/schema\.sql/.test(n) && /unblock it/.test(n) && b.nextAction('bo').actionable, n);
   b.lockFiles('bo', { paths: ['src/db/schema.sql'], task_id: t2.id });
   check('U3: once it has the lock, next_action stops saying so', !/couldn't lock|Waiting for a file lock/.test(next(b, 'bo')), next(b, 'bo'));
-  // A force-unlock frees them too; only agents whose wanted paths are all free are mentioned.
+  // Each freed path counts on its own: an agent still waiting on another lock hears that this one is free.
   b.lockFiles('cy', { paths: ['docs/'] });
   b.lockFiles('bo', { paths: ['README.md'] });
   join(b, 'dee');
@@ -631,7 +631,41 @@ const next = (b, who) => b.nextAction(who).next_action;
   const s2 = b.latestEventId();
   b.unlockFiles('bo', { paths: ['README.md'] });
   const un = b.events({ since: s2 }).filter((e) => e.kind === 'unlock').map((e) => e.text);
-  check('U3: an unlock mentions the waiting agent whose paths are now all free, not one still waiting on another lock', un.length === 1 && /free now for @dee$/.test(un[0]), JSON.stringify(un));
+  check('U3: an unlock mentions every agent waiting on a path it frees, one still waiting on another lock too', un.length === 1 && /free now for @ana, @dee$/.test(un[0]), JSON.stringify(un));
+  n = next(b, 'ana');
+  check('U3: next_action says which waited-for files are free and which are still held', /couldn't lock are free now: README\.md\./.test(n) && /Waiting for a file lock: docs\/a\.md \(held by cy\)/.test(n), n);
+  // Told once: the agent's next action on the board clears it, and a later unlock doesn't announce it again.
+  b.noteToolCall('dee', 'update_task');
+  check('U3: once announced, the agent\'s next action on the board stops next_action saying the file is free', !/couldn't lock/.test(next(b, 'dee')) && !b.nextAction('dee').actionable, next(b, 'dee'));
+  b.lockFiles('ana', { paths: ['README.md'] }); b.unlockFiles('ana', { paths: ['README.md'] });
+  check('U3: a path already announced free isn\'t announced again', !/free now/.test(b.events({ since: s2 }).filter((e) => e.kind === 'unlock').at(-1)?.text), JSON.stringify(b.events({ since: s2 }).at(-1)));
+}
+
+// ================= Final review: lock waits end with the task, and don't hold back a later one =================
+{
+  const b = fresh();
+  join(b, 'ana', { slots: 2 }); join(b, 'bo');
+  const t1 = b.createTask('dana', { title: 'A', size: 'S' }, { human: true });
+  const t2 = b.createTask('dana', { title: 'B', size: 'S' }, { human: true });
+  b.claimTask('ana', t1.id); b.claimTask('bo', t2.id);
+  b.lockFiles('ana', { paths: ['src/x.js', 'src/y.js'], task_id: t1.id });
+  // Refused without a task_id (it's optional), then the task moves on to review some other way.
+  b.lockFiles('bo', { paths: ['src/x.js', 'src/free.js'] });
+  check('Waits: only the paths someone holds are waited for', b.lockWaits('bo').map((w) => w.path).join() === 'src/x.js', JSON.stringify(b.lockWaits('bo')));
+  b.updateTask('bo', t2.id, { status: 'in_progress' });
+  b.updateTask('bo', t2.id, { status: 'review', pr_url: 'https://github.com/o/r/pull/1' });
+  check('Waits: once its task is in review, the agent\'s waits are gone', !b.lockWaits('bo').length && !/couldn't lock|Waiting for a file lock/.test(next(b, 'bo')), next(b, 'bo'));
+  // An agent waiting on two paths, one for its new task and one for no task in particular.
+  const t3 = b.createTask('dana', { title: 'C', size: 'S' }, { human: true });
+  b.claimTask('bo', t3.id);
+  b.lockFiles('bo', { paths: ['src/x.js'], task_id: t3.id });
+  b.lockFiles('bo', { paths: ['src/y.js'] });
+  const since = b.latestEventId();
+  b.unlockFiles('ana', { paths: ['src/y.js'] });
+  const ev = b.events({ since }).filter((e) => e.kind === 'unlock').at(-1);
+  check('Waits: an unlock of one waited-for path @mentions the agent though another is still held', /free now for @bo$/.test(ev?.text || '') && (ev?.data?.mentions || []).includes('bo'), JSON.stringify(ev));
+  b.updateTask('bo', t3.id, { status: 'review', pr_url: 'https://github.com/o/r/pull/3' });
+  check('Waits: moving that task to review drops its waits too', !b.lockWaits('bo').length, JSON.stringify(b.lockWaits('bo')));
 }
 
 // ================= Final review: a lock that expires wakes the agent waiting on it =================
