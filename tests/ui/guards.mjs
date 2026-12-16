@@ -94,8 +94,42 @@ try {
     await until(page, (id) => /^PR\b/.test(document.querySelector(`.card[data-id="${id}"] a.pill`)?.textContent || ''), own);
     const [o2, a2, w2] = await pills();
     check('PR pill, with a repo setting: one in the project repo reads "PR", another repo\'s still names it', /^PR · approved/.test(w2 || '') && /^someone\/else#7/.test(o2 || '') && /^evil\.example/.test(a2 || ''), `${w2} / ${o2} / ${a2}`);
+    // The pattern is anchored: an issue in the project repo isn't "PR"; a GitLab merge request (nested groups too) is.
+    const labels = await page.evaluate(async (cases) => {
+      const h = await import('./js/helpers.js'); const { state } = await import('./js/state.js');
+      const keep = state.settings.repo;
+      const out = cases.map(([repo, url]) => { state.settings.repo = repo; return h.prLabel(url); });
+      state.settings.repo = keep;
+      return out;
+    }, [
+      ['https://github.com/team/app', 'https://github.com/team/app/issues/5'],
+      ['https://github.com/team/app', 'https://github.com/team/app/pull/5/files'],
+      ['https://github.com/team/app', 'https://github.com/team/app/pulls'],
+      ['https://gitlab.com/g/sub/p', 'https://gitlab.com/g/sub/p/-/merge_requests/3'],
+      ['https://gitlab.com/g/p.git', 'https://gitlab.com/G/p/-/merge_requests/3/diffs'],
+      ['https://gitlab.com/g/p', 'https://gitlab.com/g/q/-/merge_requests/3'],
+      ['https://github.com/team/app', 'https://gitlab.com/team/app/-/merge_requests/3'],
+    ]);
+    check('PR pill: an issue in the project repo names the repo, not "PR"; a PR\'s sub-page still reads "PR"', labels[0] === 'team/app' && labels[1] === 'PR' && labels[2] === 'team/app', labels.join(' / '));
+    check('PR pill: a GitLab merge request in the project repo reads "PR" (nested groups too), another project\'s names it, another host names the host', labels[3] === 'PR' && labels[4] === 'PR' && labels[5] === 'g/q!3' && labels[6] === 'gitlab.com', labels.join(' / '));
     await human('/settings', 'PUT', { repo: '' });
     check('PR pill page: no page errors', !errs.length, errs.join(' | '));
+    await page.close();
+  }
+
+  // ---- a card's hidden Open button keeps focus when the card is drawn new ----
+  // Screen readers' browse mode lists and clicks it (it's out of the Tab order); focus on it went to the page when an
+  // event changed the card, since it had no data-fk for the redraw to find it again by.
+  {
+    const t = await human('/tasks', 'POST', { title: 'Open button focus' });
+    const { page, errs } = await open();
+    await until(page, (id) => !!document.querySelector(`.card[data-id="${id}"] .ob`), t.id);
+    await page.evaluate((id) => document.querySelector(`.card[data-id="${id}"] .ob`).focus(), t.id);
+    await human(`/tasks/${t.id}`, 'PATCH', { title: 'Open button focus, renamed' });
+    const drawn = await until(page, (id) => /renamed/.test(document.querySelector(`.card[data-id="${id}"] .ct`)?.textContent || ''), t.id);
+    const f = await page.evaluate((id) => { const a = document.activeElement; return a?.matches(`.card[data-id="${id}"] .ob`) ? 'ob' : a?.outerHTML.slice(0, 80) || 'none'; }, t.id);
+    check('a card drawn new keeps focus on its hidden Open button', drawn && f === 'ob', `${drawn} ${f}`);
+    check('Open button page: no page errors', !errs.length, errs.join(' | '));
     await page.close();
   }
 

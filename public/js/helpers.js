@@ -96,26 +96,33 @@ const repoHost = () => {
   try { const u = new URL(r); return /^(https?|ssh|git):$/.test(u.protocol) ? u.hostname.toLowerCase() : ''; } catch { return ''; }
 };
 // The project repo setting's "owner/name" (lower case), or '' (unset, a local folder). "team/app" alone is on github.com.
+// A GitLab project can sit in nested groups: "group/sub/name".
 const repoSlug = () => {
   const r = String(state.settings?.repo || '').trim();
   const scp = r.match(/^[\w.~+-]+@[A-Za-z0-9][\w.-]*:(.*)$/);
   let p = scp ? scp[1] : /^[\w.][\w.-]*\/[\w.-]+$/.test(r) ? r : '';
   if (!scp && !p) try { const u = new URL(r); if (/^(https?|ssh|git):$/.test(u.protocol)) p = u.pathname; } catch {}
-  const m = p.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').match(/^([\w.-]+)\/([\w.-]+)$/);
-  return m ? `${m[1]}/${m[2]}`.toLowerCase() : '';
+  const m = p.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').match(/^[\w.-]+(?:\/[\w.-]+)+$/);
+  return m ? m[0].toLowerCase() : '';
 };
-// What a task's PR pill calls its link: "PR" for a pull request in the project repo itself; "owner/name#12" for one
-// in another repo on github.com or the repo's host (with no repo setting, any: the board can't tell it is the team's,
-// and the status beside it is that repo's); the host for a link anywhere else. So a pill never passes for the team's PR.
+// What a task's PR pill calls its link: "PR" for a pull request in the project repo itself (on GitLab, a merge
+// request: /-/merge_requests/N); "owner/name#12" (GitLab: "group/name!12") for one in another repo on github.com or
+// the repo's host (with no repo setting, any: the board can't tell it is the team's, and the status beside it is that
+// repo's); "owner/name" for any other page of a repo there (an issue isn't a PR); the host for a link anywhere else.
+// So a pill never passes for the team's PR.
 function prLabel(url) {
   let u; try { u = new URL(url); } catch { return 'link'; }
   const gh = (h) => (h === 'www.github.com' ? 'github.com' : h);
   const host = gh(u.hostname.toLowerCase());
   const own = repoSlug(); const ownHost = gh(repoHost()) || (own ? 'github.com' : '');
-  const m = u.pathname.match(/^\/([\w.-]+)\/([\w.-]+)(?:\/pull\/(\d+))?/);
-  if ((host !== 'github.com' && host !== ownHost) || !m) return short(host, 40);
-  if (own && host === ownHost && `${m[1]}/${m[2]}`.toLowerCase() === own) return 'PR';
-  return short(`${m[1]}/${m[2]}${m[3] ? `#${m[3]}` : ''}`, 40);
+  if (host !== 'github.com' && host !== ownHost) return short(host, 40);
+  const p = u.pathname.replace(/\/+$/, '');
+  const mr = host === ownHost && p.match(/^\/([\w.-]+(?:\/[\w.-]+)+)\/-\/merge_requests\/(\d+)(?:\/.*)?$/);
+  if (mr) return own && mr[1].toLowerCase() === own ? 'PR' : short(`${mr[1]}!${mr[2]}`, 40);
+  const pr = p.match(/^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:\/.*)?$/);
+  if (pr) return own && host === ownHost && `${pr[1]}/${pr[2]}`.toLowerCase() === own ? 'PR' : short(`${pr[1]}/${pr[2]}#${pr[3]}`, 40);
+  const repo = p.match(/^\/([\w.-]+)\/([\w.-]+)/);
+  return short(repo ? `${repo[1]}/${repo[2]}` : host, 40);
 }
 // Escape-then-format: split raw text into tokens, escape each, linkify #ids and @names. A pull request's address on
 // github.com or the project repo's host reads "PR #49" (the address is its tooltip); one on any other host shows its
