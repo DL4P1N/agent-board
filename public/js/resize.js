@@ -172,10 +172,10 @@ function rsEnd() {
 }
 if ('ResizeObserver' in window) {
   // Any panel changing size (the page laid out, a panel opened or folded, the window resized, the top bar wrapping): the
-  // saved sizes are kept inside the room there is now, the right column's foot follows its panels, and every separator
-  // shown has its value and range (one shown late still gets them). Only then: a redraw that changes no size (a chat
-  // message, most live events) measures nothing here.
-  const ro = new ResizeObserver(() => { if (!endReq) endReq = requestAnimationFrame(() => { endReq = 0; if (WIDE.matches) rsApply(); }); });
+  // right column's foot follows its panels, the separators' values and ranges are brought up to date, and once the
+  // layout has been still for a moment the saved sizes are kept inside the room there is now. Only then: a redraw that
+  // changes no size (a chat message, most live events) measures nothing here.
+  const ro = new ResizeObserver(() => { if (!endReq) endReq = requestAnimationFrame(() => { endReq = 0; if (WIDE.matches) { rsEnd(); ariaSoon(true); } }); });
   for (const id of ['main', 'topbar', 'office-view', 'o-left', 'o-tasks', 'o-rcol', 'o-right', 'o-act', 'o-locks']) ro.observe($(id));
 }
 // A separator's value and range (aria-valuenow/min/max). Measuring them takes a layout or two each, so not on every
@@ -185,10 +185,13 @@ if ('ResizeObserver' in window) {
 // buttons shown follow their separator.
 let ariaT = 0;
 const inUse = () => drag?.el || (document.activeElement?.matches?.('.rsz') ? document.activeElement : null);
-function ariaSoon() {
+// apply: the saved sizes are applied again then too (rsApply, which brings the values up to date in turn).
+let applyStill = false;
+function ariaSoon(apply = false) {
   const el = inUse(); if (el) aria(el.dataset.rsz);
   if (steps.el && !steps.hidden) place();
-  clearTimeout(ariaT); ariaT = setTimeout(() => { if (WIDE.matches) ariaAll(); }, 120);
+  applyStill ||= apply;
+  clearTimeout(ariaT); ariaT = setTimeout(() => { const a = applyStill; applyStill = false; if (WIDE.matches) { if (a) rsApply(); else ariaAll(); } }, 120);
 }
 document.addEventListener('focusin', (ev) => { if (ev.target.matches?.('.rsz')) aria(ev.target.dataset.rsz); });
 // All of them: only attributes are written, so the page is laid out once for all (lengths()).
