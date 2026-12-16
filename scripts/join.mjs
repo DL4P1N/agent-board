@@ -112,8 +112,11 @@ if (!url || !token) {
 
 // ---------- check the board first, so the questions can use what's on it ----------
 let boardState = null;
+// How long a request to the board may take: long enough for a busy host or a slow tunnel (5 s ran out on a loaded
+// machine). A board that is down still fails at once (the connection is refused).
+const BOARD_WAIT_MS = 15e3;
 try {
-  const r = await fetch(`${url}/api/state`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
+  const r = await fetch(`${url}/api/state`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(BOARD_WAIT_MS) });
   if (r.status === 401) fail('The board rejected the token: the token changed (the host rotated it, or started a fresh board). Ask the host for the new join command (web board → Setup → step 1) and run it.');
   // 409: this is the plain address, and the board behind the token moved to its own /b/<name> address.
   if (r.status === 409) { const m = await readJson(r).catch(() => ({})); const to = movedTo(m) || '/b/<name>'; fail(`This join command uses the plain board address, but that board is now at ${url}${to}. Copy the new join command from the web board (or use --url ${url}${to}).`); }
@@ -192,7 +195,7 @@ const taken = (n) => {
 // before their agent connected. Older boards answer 404: then the check above is all there is.
 const nameApi = (n, method = 'GET', body) => fetch(`${url}/api/names/${encodeURIComponent(n)}${method === 'GET' ? `?laptop=${laptopId}` : ''}`, {
   method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-  body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(4000),
+  body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(BOARD_WAIT_MS),
 }).then((r) => (r.ok ? readJson(r) : null)).catch(() => null);
 const takenOnBoard = async (n) => {
   const j = boardState ? await nameApi(n) : null;
