@@ -289,6 +289,9 @@ function renderBoardNow() {
   if (drawn) roveCards();
   boardDrawn = true;
   if (before) moveCards(before);
+  // A redraw that moves no card (Done folding or opening, the first drawing) snaps: what was still moving from an earlier
+  // redraw (a glide, a ring, a card fading out) stops, as when every card was drawn new.
+  else if (drawn) for (const a of el.getAnimations({ subtree: true })) if (a.effect?.target?.closest?.('.card')) a.cancel();
   // Measured only when the cards changed (scrolling and resizing re-check it themselves).
   if (drawn) fadeCards();
 }
